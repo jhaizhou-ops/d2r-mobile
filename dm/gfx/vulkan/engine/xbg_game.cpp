@@ -27,6 +27,7 @@ extern "C" int xbg_completion_wait_selftest(char *report,size_t bytes);
 #include "xbg_bright_spv.h"
 #include "xbg_spirv_quad.h"
 #include "xbg_spirv_warp.h"
+#include "xbg_spirv_ballot.h"
 #include "xbg_spirv_ldc.h"
 #include "xbg_spirv_temps.h"
 #include "xbg_spirv_dispatch.h"
@@ -2091,14 +2092,31 @@ void quad_rewrite(std::vector<uint32_t> &words,uint32_t stage,const char *key,co
 // the host asks (DM_GFX_WARP32, which the Android app sets to 1; marker gfx-warp32 = 1 / 0), and only where subgroups are
 // wider than 32 lanes.
 bool warp32=false;std::atomic<uint64_t> warp_rewrites{0};
+// 线程束聚合追加的选票换成每车道一位（#265，见 xbg_spirv_ballot.cpp）：Adreno 6xx 缺省开（xbg_adreno_policy.h），标记 gfx-ballot-self。
+// 在 warp32 之前做；子组宽于 32 道时只有 warp32 也改了才留下，否则 32 号以上的车道当不了首领，丢掉它、模块照旧。
+// The ballots of warp-aggregated appends become each lane's own bit (#265, see xbg_spirv_ballot.cpp): on by default on Adreno
+// 6xx (xbg_adreno_policy.h), marker gfx-ballot-self. It runs before warp32; on subgroups wider than 32 lanes it is kept only
+// when warp32 applies too, because otherwise lanes 32 and up could not be leaders, so it is dropped and the module stays as it was.
+bool ballot_self=false;
 void warp_rewrite(std::vector<uint32_t> &words,uint32_t stage,const char *key,const char *loader){
-    if(!warp32 || stage!=5 || subgroup.subgroupSize<=32)return;
-    std::vector<uint32_t> out;size_t k=xbg_spirv_warp32(words.data(),words.size(),subgroup.subgroupSize,out);
-    if(k){
-        // A vote-only module can acquire Ballot capability during rewriting; check the transformed requirements too.
-        validate_capabilities(out,stage);words.swap(out);warp_rewrites.fetch_add(k,std::memory_order_relaxed);
-        xbg_logf("NVN warp32 shader=%s loader=%s subgroupSize=%u rewrites=%zu",key,loader,subgroup.subgroupSize,k);
+    if(stage!=5)return;
+    std::vector<uint32_t> self;const size_t b=ballot_self?xbg_spirv_ballot_self(words.data(),words.size(),self):0;
+    if(warp32 && subgroup.subgroupSize>32){
+        const std::vector<uint32_t> &src=b?self:words;
+        std::vector<uint32_t> out;size_t k=xbg_spirv_warp32(src.data(),src.size(),subgroup.subgroupSize,out);
+        if(k){
+            // A vote-only module can acquire Ballot capability during rewriting; check the transformed requirements too.
+            validate_capabilities(out,stage);words.swap(out);warp_rewrites.fetch_add(k,std::memory_order_relaxed);
+            xbg_logf("NVN warp32 shader=%s loader=%s subgroupSize=%u rewrites=%zu ballots_to_lane_bits=%zu",key,loader,subgroup.subgroupSize,k,b);
+        }
+        else if(b)xbg_logf("NVN ballots to lane bits dropped for shader=%s loader=%s: warp32 did not apply on subgroupSize=%u",key,loader,subgroup.subgroupSize);
+        return;
     }
+    if(b && subgroup.subgroupSize<=32){
+        validate_capabilities(self,stage);words.swap(self);
+        xbg_logf("NVN ballots to lane bits shader=%s loader=%s subgroupSize=%u ballots=%zu",key,loader,subgroup.subgroupSize,b);
+    }
+    else if(b)xbg_logf("NVN ballots to lane bits dropped for shader=%s loader=%s: warp32 is off on subgroupSize=%u",key,loader,subgroup.subgroupSize);
 }
 // Two exact clean-ups of the translator's output, after the rewrites above (they match its form), in both module loaders. Each
 // is off unless the host asks; the Android app sets both to 1, and a marker file (1 / 0) still wins.
@@ -2529,14 +2547,32 @@ std::string graphics_key(const std::vector<std::string> &keys){std::string k="g:
 // An entry recorded while inlining was on ends in " i". With inlining on, an entry recorded without it (no " i") is dropped
 // once when read: inlined, the shader most likely builds (098a126f92bf533a on Adreno 6xx); if it still crashes it is recorded
 // again with " i" and skipped from then on, so it is not retried on every boot.
+// 选票改写打开时记下的条目再带 " b"（见下面 ballot_changes）。
+// An entry recorded while the ballot rewrite was on also carries " b" (see ballot_changes below).
 void record_locked(const std::string &key,const char *why){
     if(!skip.insert(key).second)return;
-    if(FILE *f=fopen((base()+"/gfx-pipe-skip").c_str(),"ab")){fprintf(f,"%s%s\n",key.c_str(),inline_helpers?" i":"");fclose(f);}
+    if(FILE *f=fopen((base()+"/gfx-pipe-skip").c_str(),"ab")){fprintf(f,"%s%s%s\n",key.c_str(),inline_helpers?" i":"",ballot_self?" b":"");fclose(f);}
     xbg_logf("NVN pipeline %s %s; it is skipped from now on (gfx-pipe-skip)",key.c_str(),why);
 }
 void record(const std::string &key,const char *why){if(key.empty())return;std::lock_guard<std::mutex> l(mu);record_locked(key,why);}
 std::vector<std::string> lines(const std::string &path){std::vector<std::string> out;char line[512];
     if(FILE *f=fopen(path.c_str(),"rb")){while(fgets(line,sizeof line,f)){line[strcspn(line,"\r\n")]=0;if(*line)out.push_back(line);}fclose(f);}return out;}
+// 选票改写打开、而条目是没打开时记的（没有 " b"）：只有这个计算着色器真被它改了（老 6xx 驱动上的 098a126f92bf533a 建管线返回 -13，
+// #265），读到时才作废一次，用改写后的模块重试；真还失败就带着 " b" 再记，之后一直跳过。别的条目照旧，免得更新后为不相干的着色器再崩。
+// With the ballot rewrite on, an entry recorded without it (no " b") is dropped once when read only if the rewrite really changes
+// that compute shader (098a126f92bf533a, which returns -13 on old 6xx drivers, #265), so it is retried with the rewritten module;
+// if it still fails it is recorded again with " b" and skipped from then on. Other entries stay, so an update does not crash
+// again for unrelated shaders.
+bool ballot_changes(const std::string &entry){
+    if(entry.compare(0,2,"c:"))return false;
+    FILE *f=fopen((std::string(cfg.shader_directory)+"/"+entry.substr(2)+".xgs").c_str(),"rb");if(!f)return false;
+    std::vector<uint8_t> b;uint8_t buf[65536];size_t r;while((r=fread(buf,1,sizeof buf,f))>0)b.insert(b.end(),buf,buf+r);fclose(f);
+    xbg_shader_header h;if(b.size()<sizeof(h))return false;memcpy(&h,b.data(),sizeof(h));
+    const size_t off=sizeof(h)+size_t(h.binding_count)*sizeof(xbg_shader_binding)+size_t(h.input_count)*4+h.c1_bytes;
+    if(h.magic!=0x31534758 || h.stage!=5 || h.spirv_bytes%4 || off+h.spirv_bytes!=b.size())return false;
+    std::vector<uint32_t> w(h.spirv_bytes/4),out;memcpy(w.data(),b.data()+off,h.spirv_bytes);
+    return xbg_spirv_ballot_self(w.data(),w.size(),out)>0;
+}
 // 引擎初始化时、预热线程开始建管线之前调用：那之后记号文件就是这次启动的了。
 // Called while the engine initializes, before the warm-up threads build anything: from then on the markers are this boot's.
 void load(){
@@ -2546,6 +2582,8 @@ void load(){
         if(line.compare(0,2,"c:") && line.compare(0,2,"g:")){++stale;continue;}
         const size_t sp=line.find(' ');const std::string k=line.substr(0,sp);const bool inlined=sp!=std::string::npos && line.compare(sp,2," i")==0;
         if(retry_uninlined && !inlined){++retry;xbg_logf("NVN pipeline %s was skipped without inlining; retried with inlining (gfx-pipe-skip)",k.c_str());continue;}
+        const bool ballots_tagged=sp!=std::string::npos && line.find(" b",sp)!=std::string::npos;
+        if(ballot_self && !ballots_tagged && ballot_changes(k)){++retry;xbg_logf("NVN pipeline %s was skipped before its ballots became lane bits; retried (gfx-pipe-skip)",k.c_str());continue;}
         if(skip.insert(k).second)kept+=line+"\n";
     }
     if(stale || retry){if(FILE *f=fopen((b+"/gfx-pipe-skip").c_str(),"wb")){fputs(kept.c_str(),f);fclose(f);}
@@ -4267,6 +4305,9 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
       fragment_subgroups=(subgroup.supportedStages&VK_SHADER_STAGE_FRAGMENT_BIT)!=0;
       xbg_logf("NVN fragment subgroups=%d stages=%#x%s: %s",int(fragment_subgroups),subgroup.supportedStages,pretend?" (marker gfx-no-fragment-subgroups)":"",fragment_subgroups?"fragment shuffles as configured":"fragment shuffles rewritten to derivatives in relaxed mode, unused helpers removed");}
      warp32=sw("/gfx-warp32","DM_GFX_WARP32");
+     {FILE *q=fopen((base+"/gfx-ballot-self").c_str(),"rb");const bool present=q!=nullptr;int c=-1;if(q){c=fgetc(q);fclose(q);}
+      ballot_self=xbg_adreno_ballot_self_option(present,c,getenv("DM_GFX_BALLOT_SELF"),xbg_adreno_ballot_limit(properties.vendorID,properties.deviceName,properties.deviceID));
+      xbg_logf("NVN warp-aggregated ballots to per-lane bits=%d (marker gfx-ballot-self)",int(ballot_self));}
      xbg_logf("NVN quad shuffles to fine derivatives=%d (marker gfx-quad-derivatives)",int(quad_derivatives));
      xbg_logf("NVN 32-lane warps in wider subgroups=%d subgroup=%u (marker gfx-warp32)",int(warp32),subgroup.subgroupSize);
      {FILE *q=fopen((base+"/gfx-inline").c_str(),"rb");const bool marker=q!=nullptr;if(q){inline_helpers=fgetc(q)!='0';fclose(q);}else inline_helpers=xbg_adreno_inline_default(properties.vendorID,properties.deviceName,fragment_subgroups,properties.deviceID);

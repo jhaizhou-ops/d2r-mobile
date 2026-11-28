@@ -156,7 +156,24 @@ int main(){
     CHECK(!xbg_adreno_dispatch_guard_option(false,-1,"0",false));
     CHECK(!xbg_adreno_dispatch_guard_option(false,-1,nullptr,false));
 
+    // 选票上限：只有 6xx（#265 #266 #307：650、660、619），按名字或按设备号；7xx、8xx、别的厂商不算。标记文件优先。
+    // Ballot limit: only the 6xx (#265 #266 #307: 650, 660, 619), by name or by device id; not 7xx, 8xx or other vendors. The marker file wins.
+    CHECK(xbg_adreno_ballot_limit(0x5143,"Adreno (TM) 650"));
+    CHECK(xbg_adreno_ballot_limit(0x5143,"Adreno (TM) 660"));
+    CHECK(xbg_adreno_ballot_limit(0x5143,"Adreno (TM) 619"));
+    CHECK(xbg_adreno_ballot_limit(0x5143,"Adreno (TM) 6",0x06050002));
+    CHECK(!xbg_adreno_ballot_limit(0x5143,"Adreno (TM) 730"));
+    CHECK(!xbg_adreno_ballot_limit(0x5143,"Adreno (TM) 735"));
+    CHECK(!xbg_adreno_ballot_limit(0x5143,"Adreno (TM) 830"));
+    CHECK(!xbg_adreno_ballot_limit(0x13b5,"Mali-G615"));
+    CHECK(!xbg_adreno_ballot_limit(0x5143,nullptr));
+    CHECK(xbg_adreno_ballot_self_option(false,-1,nullptr,true));
+    CHECK(!xbg_adreno_ballot_self_option(true,'0',nullptr,true));
+    CHECK(xbg_adreno_ballot_self_option(true,'1',nullptr,false));
+    CHECK(xbg_adreno_ballot_self_option(false,-1,"1",false));
+    CHECK(!xbg_adreno_ballot_self_option(false,-1,nullptr,false));
+
     if(failures){printf("FAIL %d check(s)\n",failures);return 1;}
-    printf("PASS Adreno policy: 720 and 740-799 default off, 6xx, 735 and 750-799 inline helpers (6xx and 735 retry old skips), 8xx dispatch guard, other vendors unchanged, marker file still wins\n");
+    printf("PASS Adreno policy: 720 and 740-799 default off, 6xx, 735 and 750-799 inline helpers (6xx and 735 retry old skips), 8xx dispatch guard, 6xx ballots to lane bits, other vendors unchanged, marker file still wins\n");
     return 0;
 }
