@@ -77,6 +77,7 @@ static const struct { const char *k, *zh, *en, *es, *mx, *pt, *ru, *ko; } k_dm_i
     { "dmCustomDropHaptic", "高价值物品掉落时震动", "Vibrate on valuable drops", "Vibrar con botín valioso", "Vibrar con botín valioso", "Vibrar em itens valiosos", "Вибрация на ценных дропах", "고가치 드롭 시 진동" },
     { "dmCustomGemPick", "符文与宝石自动拾取（直接进高级仓库）", "Auto-stash runes & gems", "Runas y gemas al alijo", "Runas y gemas al Arcón", "Guardar runas e gemas automaticamente no baú", "Руны и камни в хранилище", "룬·보석 자동 창고 보관" },
     { "dmCustomStoreBtn", "背包「存放」按钮", "Inventory Deposit button", "Botón Depositar en inventario", "Botón Depositar en inventario", "Botão Depositar no inventário", "Кнопка «Внести» в инвентаре", "가방 '보관' 버튼" },
+    { "dmCustomBossPct", "敌人血条百分比", "Enemy health percentage", "Porcentaje de vida enemiga", "Porcentaje de vida enemiga", "Porcentagem de vida do inimigo", "Процент здоровья врага", "적 체력 퍼센트" },
     { "dmCustomEcoFps", "省电模式（30 帧）", "Power saver (30 fps)", "Modo ahorro (30 fps)", "Modo ahorro (30 fps)", "Economia de energia (30 fps)", "Экономия (30 fps)", "절전 모드 (30 fps)" },
     { "dmCustomQ3dSmooth", "流畅优先", "Smoothness first", "Fluidez primero", "Fluidez primero", "Priorizar fluidez", "Плавность важнее", "부드러움 우선" },
     { "dmCustomQ3dSmoothHint", "掉帧时自动降低 3D 画面清晰度", "Lowers 3D resolution when frames drop", "Baja la resolución 3D si caen los fotogramas", "Baja la resolución 3D si caen los fotogramas", "Reduz a resolução 3D quando os quadros caem", "Снижает 3D-разрешение при просадке FPS", "프레임 하락 시 3D 해상도 자동 낮춤" },
