@@ -300,6 +300,7 @@ uint64_t svc_host_call(int num, uint64_t *regs) {
     case SVC_HOST_WIDE_ADD: { void svc_wide_add(uint64_t *); svc_wide_add(regs); return 1; }
     case SVC_HOST_WIDE_ROOM: { void svc_wide_room(uint64_t *); svc_wide_room(regs); return 1; }
     case SVC_HOST_WIDE_LEAVE: { void svc_wide_leave(uint64_t *); svc_wide_leave(regs); return 1; }
+    case SVC_HOST_WIDE_UPDATE: { void svc_wide_update(uint64_t *); svc_wide_update(regs); return 1; }
     }
     return 0;
 }

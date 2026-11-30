@@ -162,6 +162,12 @@ CUTS = {'db0507f36b84200ac05f75d76ed5026f': [
     (0x5db9d4, '4748fd97', '411200d4', '客户端换房间改地图状态调用点 bl 0x52daf0 → svc #0x92：宿主原样代调；记下客户端，换幕前撤掉远处房间（hle.h SVC_HOST_WIDE_ROOM）', '仅宿主'),
     (0x5db044, 'ab4afd97', '611200d4', '客户端离局改地图状态调用点 bl 0x52daf0 → svc #0x93：宿主原样代调；先从远处房间表里摘掉客户端（hle.h SVC_HOST_WIDE_LEAVE）', '仅宿主'),
     (0x5db0a4, '934afd97', '611200d4', '同上，人物没有房间时的那一处 bl 0x52daf0 → svc #0x93（hle.h SVC_HOST_WIDE_LEAVE）', '仅宿主'),
+    # 远处房间的单位变化（仅宿主）：每拍给每个客户端发相邻房间里单位的变化 bl 0x632cd0(G, 房间, 客户端) → svc #0x94：宿主原样代调，再对我们持有的远处房间发一遍，
+    # 远处的怪被打、死掉、掉东西客户端也看得到（不然走近了还站着）
+    # Unit changes in far rooms (host only): the per-tick call that sends each client the unit changes in its neighbour rooms, bl 0x632cd0(G, room, client)
+    # -> svc #0x94: the host forwards it as is, then runs the same pass over the far rooms we hold, so far monsters being hit, dying or dropping items show
+    # up on the client (otherwise a dead one would still be standing when you get close)
+    (0x5db584, 'd35d0194', '811200d4', '每拍发相邻房间单位变化调用点 bl 0x632cd0 → svc #0x94：宿主原样代调后对远处房间再发一遍（hle.h SVC_HOST_WIDE_UPDATE）', '仅宿主'),
     (0x11f0914, '77100094', '811000d4', '段读取 0x11f07d0 逐块解码 bl 0x11f4af0(ctx, 块, 长度) → svc #0x84：同上（hle.h SVC_HOST_GRANNY_B）', '仅宿主'),
 ]}
 # ---- 已登记观测门：{NSO 构建号: [(偏移, 编号, 原指令字, 理由)]}。编号与宿主 hle.h 的 OBS_* 一致；

@@ -794,13 +794,15 @@ static void w_cam_zoom(uint8_t *b) {
 //   1. 在服务端地图生成器上设「看得见」（0x52d660(数据版本, 生成器, 关卡号, 格 x, 格 y, 0)，「看得见」计数（关卡房间 +0x2a）为 0 时才设）：
 //      游戏照常建这间房，下一拍按原版规则放怪（活动房间 +0x54 位 0 = 放过了，0x5d3b00）；
 //   2. 放过之后用原版的 0x633100 把我们的客户端加进这间房：客户端建地面，收到房间里的怪；
-//   3. 接着让这间房的怪睡回去（删 AI 和回血两类事件，同 0x633300 在房间没人看时的做法）：远处的怪站着不动，不会隔着几间房发现人物；
-//      不给它们发移动，站着不动也就对得上。走近后由下面的剪口叫醒，和原版走进一间房一样。
-// 三个剪口（patch_nso.py，hle.h SVC_HOST_WIDE_*）：
+//   3. 接着让这间房的怪睡回去（删 AI 和回血两类事件，同 0x633300 在房间没人看时的做法）：远处的怪站着不动，不会隔着几间房发现人物。
+//      走近后由下面的剪口叫醒，和原版走进一间房一样。远处的怪被打、死掉、掉东西照样发给客户端（svc #0x94），睡着的怪没有变化，不多花什么。
+// 四个调用号的剪口（patch_nso.py，hle.h SVC_HOST_WIDE_*）：
 //   svc #0x91 客户端换房间时加相邻房间的调用（0x5dbaa0）：要加的是我们已经加过的房间时不再加（表里不能有两份，单位也不能再发一次），
 //             改由游戏接管，只把怪叫醒；
 //   svc #0x92 客户端换房间时改地图状态的调用（0x5db9d4）：记下客户端；新房间为空（换幕）或在另一个生成器里时，先按原版做法撤掉我们加的房间；
-//   svc #0x93 客户端离局时改地图状态的两处调用（0x5db044 / 0x5db0a4）：客户端马上要释放，只从房间表里摘掉（不发包），不留野指针。
+//   svc #0x93 客户端离局时改地图状态的两处调用（0x5db044 / 0x5db0a4）：客户端马上要释放，只从房间表里摘掉（不发包），不留野指针；
+//   svc #0x94 每拍给客户端发相邻房间单位变化的调用（0x5db584，bl 0x632cd0(G, 房间, 客户端)）：原样代调后，拿一张只列我们持有的远处房间的
+//             替身房间（0x632cd0 只读房间的相邻表 +0 和个数 +0x40）再调一遍。
 // 旧导入包没有这些剪口，记不下客户端，这里什么都不做。每 6 帧做一次（游戏主线程，和服务端拍同一条线程、在两拍之间），最多同时 24 间，
 // 每次最多新设 2 间、新加 2 间，只到人物前方 240 子格（6 间房），镜头 1.5 秒没再看到的撤掉。测试开关 DM_CAM_WIDE=0 关掉（缺省随镜头开）。
 // Far rooms and their monsters for the over-the-shoulder / first-person camera (the far black blocks since #185). The server keeps, per room, a list of the
@@ -815,15 +817,19 @@ static void w_cam_zoom(uint8_t *b) {
 //      +0x54 bit 0 = done, 0x5d3b00);
 //   2. once placed, the original 0x633100 adds our client to the room: the client builds the ground and receives the room's monsters;
 //   3. then the room's monsters go back to sleep (their AI and regeneration events are deleted, as 0x633300 does when nobody sees a room): far monsters
-//      stand still and cannot spot the character from rooms away; their movement is not sent, and standing still keeps them in step. When the
-//      character gets close the cuts below wake them, the same as walking into a room in the original game.
-// Three cuts (patch_nso.py, hle.h SVC_HOST_WIDE_*):
+//      stand still and cannot spot the character from rooms away. When the character gets close the cuts below wake them, the same as walking into a
+//      room in the original game. Far monsters being hit, dying or dropping items are still sent to the client (svc #0x94); sleeping monsters have no
+//      changes, so this costs next to nothing.
+// Cuts with four call numbers (patch_nso.py, hle.h SVC_HOST_WIDE_*):
 //   svc #0x91 the call that adds a neighbour room during a client room change (0x5dbaa0): a room we already added is not added again (the list must
 //             not hold the client twice, and the units must not be sent twice); the game takes it over and only its monsters are woken;
 //   svc #0x92 the call that updates the map status during a client room change (0x5db9d4): records the client; when the new room is empty (act
 //             change) or in another generator, our rooms are first removed the original way;
 //   svc #0x93 the two calls that update the map status when a client leaves the game (0x5db044 / 0x5db0a4): the client is about to be freed, so it
-//             is only taken off the room lists (no packets) and no stale pointer is left.
+//             is only taken off the room lists (no packets) and no stale pointer is left;
+//   svc #0x94 the per-tick call that sends a client the unit changes in its neighbour rooms (0x5db584, bl 0x632cd0(G, room, client)): forwarded as is,
+//             then called again with a stand-in room that lists only the far rooms we hold (0x632cd0 reads only the room's neighbour list +0 and count
+//             +0x40).
 // An old import pack has none of these cuts, the client is never recorded and nothing happens here. Runs every 6 frames (game main thread, the same
 // thread as the server tick, between ticks), at most 24 rooms at once, at most 2 new sets and 2 new adds per run, only up to 240 sub-cells (6 rooms) ahead of
 // the character; rooms the camera has not seen for 1.5 s are removed. Test switch DM_CAM_WIDE=0 turns it off (by default it follows the camera).
@@ -831,7 +837,7 @@ static void w_cam_zoom(uint8_t *b) {
 typedef void (*cw_sight_fn)(int, uint64_t, uint32_t, int, int, uint64_t);
 typedef void (*cw_room_fn)(uint64_t, uint64_t, uint64_t);
 static struct {
-    uint64_t cl, drlg; int n; unsigned handed, woke;
+    uint64_t cl, drlg; int n; unsigned handed, woke, passes;
     struct { uint64_t rex, room; uint32_t lid; int32_t tx, ty; uint64_t seen; uint8_t cli, xfer; } r[CW_MAX];
 } g_cw;
 static uint64_t cw_drlg_of(uint64_t room) {
@@ -935,6 +941,23 @@ void svc_wide_leave(uint64_t *regs) {
 //   · before an act change / leaving the game (server cuts svc #0x92 / #0x93, the same thread, before the client tears its rooms down) the tail is taken
 //     off and appending pauses until the client's map generator changes: tearing rooms down moves units room by room through the neighbour lists, and
 //     those must not hold a far room that has already been freed.
+// svc #0x94（0x5db584，每拍 bl 0x632cd0(G, 客户端所在房间, 客户端)）：替身房间只填相邻表指针和个数，表里只放活动房间还在的持有房间
+// （0x632cd0 遇到空项会报错退出）
+// svc #0x94 (0x5db584, the per-tick bl 0x632cd0(G, the client's room, client)): the stand-in room only has its neighbour list pointer and count filled
+// in, and the list holds only held rooms whose active room is still there (0x632cd0 reports an error and exits on an empty entry)
+void svc_wide_update(uint64_t *regs) {
+    uint8_t *b = wb(); const uint64_t G = regs[0], cl = regs[2];
+    ((cw_room_fn)(b + 0x632cd0))(G, regs[1], cl);
+    if (!g_cw.n || !cl || cl != g_cw.cl) return;
+    static uint64_t arr[CW_MAX], stand_in[0xb8 / 8];
+    int k = 0;
+    for (int i = 0; i < g_cw.n; i++)
+        if (g_cw.r[i].cli && g_cw.r[i].room && *(uint64_t *)(g_cw.r[i].rex + 0x58) == g_cw.r[i].room) arr[k++] = g_cw.r[i].room;
+    if (!k) return;
+    stand_in[0] = (uint64_t)(uintptr_t)arr; *(int32_t *)((uint8_t *)stand_in + 0x40) = k;
+    ((cw_room_fn)(b + 0x632cd0))(G, (uint64_t)(uintptr_t)stand_in, cl);
+    g_cw.passes++;
+}
 static struct {
     uint64_t cdr, room, suspend_fr; int32_t base, nprev, suspend;
     uint64_t prev[CW_MAX];
@@ -1101,9 +1124,9 @@ static void w_cam_wide_step(void) {
     { static uint64_t last; static int lg;
       if (fr - last >= 120 && lg < 60) { last = fr; lg++;
           int c = 0; for (int i = 0; i < g_cw.n; i++) c += g_cw.r[i].cli;
-          LOG("远处房间：地面点 %d 个（第一个在格 %d,%d；人物房间从格 %d,%d 起），落在相邻房间 %d、别人设的 %d、哪间已建关卡都没有 %d；现持 %d 间（已加客户端 %d），累计交给游戏 %u 间、叫醒怪 %u 只",
+          LOG("远处房间：地面点 %d 个（第一个在格 %d,%d；人物房间从格 %d,%d 起），落在相邻房间 %d、别人设的 %d、哪间已建关卡都没有 %d；现持 %d 间（已加客户端 %d），累计交给游戏 %u 间、叫醒怪 %u 只、远处单位变化发了 %u 拍",
               np, np ? (int)floorf(xz[0] / (5.0f * sub)) : 0, np ? (int)floorf(xz[1] / (5.0f * sub)) : 0, *(int32_t *)(room + 0x90), *(int32_t *)(room + 0x94),
-              near, busy, miss, g_cw.n, c, g_cw.handed, g_cw.woke);
+              near, busy, miss, g_cw.n, c, g_cw.handed, g_cw.woke, g_cw.passes);
           // 每个点：相对人物房间起点的格偏移、收之前的距离（格）、去向（n 相邻 h 已持 b 别人设的 f 满了 / 本次限额 s 本次设 m 没找到）
           // Each point: cell offset from the character's room origin, distance before clamping (cells), outcome (n neighbour, h held, b set by
           // someone else, f full / over this run's quota, s set this run, m not found)
