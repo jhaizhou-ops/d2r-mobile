@@ -1311,6 +1311,9 @@ int dm_diag_srv_merc(uint32_t id, int *hp, int *mx, int *healing) {
         if (!tk_rd(u + 0x158, &u, 8)) return 0; }
     return 0;
 }
+// 服务端局对象 G（在局内才有，否则 0）；远处房间（dm_world.c）用来确认记下的客户端还属于这一局
+// The server game object G (only while in a game, otherwise 0); the far rooms (dm_world.c) use it to check that the recorded client still belongs to this game
+uint64_t dm_diag_srv_game(void) { return in_game() ? g_lastG : 0; }
 int dm_diag_difficulty(void) { uint8_t d = 0; return in_game() && tk_rd(g_lastG + 0x104, &d, 1) && d < 3 ? d : -1; }   // 当前局难度（G+0x104：0 普通 1 噩梦 2 地狱），不在局内 -1；一键重开用（dm_cursor.c） | Difficulty of the current run (G+0x104: 0 Normal 1 Nightmare 2 Hell), -1 when not in a run; used by one-tap restart (dm_cursor.c)
 uint32_t dm_cur_tick(void) { uint32_t t = 0; if (in_game()) tk_rd(g_lastG + 0x170, &t, 4); return t; }   // 触点脚本（touch_mac.c）用 | For the touch point script (touch_mac.c)
 static uint32_t cur_tick(void) { return dm_cur_tick(); }

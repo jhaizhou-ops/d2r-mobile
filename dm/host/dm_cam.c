@@ -207,6 +207,24 @@ static int ray(const cam_t *c, float nx, float ny, float o[3], float d[3]) {
     float x, y; n2c(nx, ny, &x, &y); float a[4] = { x, y, 1, 1 }, b[4] = { x, y, 0.001f, 1 }, p[4], q[4]; xf(c->ivpp, a, p); xf(c->ivpp, b, q);
     if (fabsf(p[3]) < 1e-9f || fabsf(q[3]) < 1e-9f) return 0;
     for (int i = 0; i < 3; i++) { o[i] = p[i] / p[3]; d[i] = q[i] / q[3] - o[i]; } return 1; }
+// 镜头看得见的地面点（世界 x / z，dm_world.c 远处房间载入用）：画面上部 5 列 × 6 行点（行越往上越密，远处在画面顶上挤得紧）的视线落到人物脚下那一层地面
+// （y = 人物地面高度）上；离人物超过 dmax 的收到 dmax 处（同一方向），raw 给出收之前的距离（世界单位，诊断用）；视线朝天（不落地）的点不要。
+// 镜头没开（或 0.5 秒没发布矩阵）返回 0
+// Ground points the camera can see (world x / z, for the far-room loading in dm_world.c): the sight lines of 5 columns x 6 rows of points on the upper
+// part of the picture (rows get denser towards the top, where the distance is squeezed together) meet the ground at the character's level (y = the
+// character's ground height); points farther than dmax from the character are pulled in to dmax (same direction), and raw gives the distance before that
+// (world units, for diagnostics); sight lines that point at the sky (never meet the ground) are left out. Returns 0 when the camera is off (or published
+// no matrices for 0.5 s)
+int dm_cam_view_ground(float *xz, float *raw, int max, float dmax) {
+    static const float rows[6] = { 0.02f, 0.06f, 0.12f, 0.2f, 0.32f, 0.46f };
+    cam_t c; if (!cam_get(&c)) return 0; int n = 0;
+    for (int j = 0; j < 6; j++) for (int i = 0; i < 5 && n < max; i++) {
+        float o[3], d[3]; if (!ray(&c, 0.05f + 0.225f * i, rows[j], o, d) || fabsf(d[1]) < 1e-6f) continue;
+        const float t = (c.py - o[1]) / d[1]; if (!(t > 0)) continue;
+        float x = o[0] + t * d[0], z = o[2] + t * d[2]; const float dx = x - c.pl[0], dz = z - c.pl[1], dist = sqrtf(dx * dx + dz * dz);
+        if (dist > dmax) { x = c.pl[0] + dx / dist * dmax; z = c.pl[1] + dz / dist * dmax; }
+        xz[2 * n] = x; xz[2 * n + 1] = z; raw[n] = dist; n++; }
+    return n; }
 // 原版正交画面点 → 地面 y = 0（正交的视线是平行的，两个深度取两点连线求交） | original orthographic picture point -> ground y = 0 (orthographic sight lines are parallel: intersect the line through two depths)
 static int ortho_ground(const cam_t *c, float nx, float ny, float w[3]) {
     float x, y; n2c(nx, ny, &x, &y); float a[4] = { x, y, 0, 1 }, b[4] = { x, y, 1, 1 }, p[4], q[4]; xf(c->ivpo, a, p); xf(c->ivpo, b, q);

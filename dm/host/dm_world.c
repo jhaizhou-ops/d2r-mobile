@@ -786,6 +786,352 @@ static void w_cam_zoom(uint8_t *b) {
     } else if (orig >= 0) { *z = orig; LOG("镜头缩放：关镜头，cameraZoomSetting 写回 %.2f", orig); orig = -1; }
     else if (*z < 1.0f) { LOG("镜头缩放：cameraZoomSetting %.2f 低于原版下限，写回 1.20", *z); *z = 1.2f; }
 }
+// 越肩 / 第一人称镜头的远处房间和怪物（#185 之后远处的黑块）。服务端给每个房间记一张「谁看得见这间房」的客户端表（房间 +0x68，个数 +0x70）：
+// 人物换房间时（客户端换房间，0x5db940 一带）把新的相邻房间逐个加进表（0x633100：发 0x07 让客户端建这间房的地面、把房间里的单位全发给客户端、
+// 叫醒房间里的怪），离开的逐个撤掉（0x633300：撤单位、房间没人看时怪睡回去、发 0x08 让客户端撤地面）。透视镜头看得比相邻房间远：
+// 再远的房间客户端没建（黑块），那里的怪服务端也没发过来，走近时才突然冒出来。
+// 镜头开着时，这里让镜头看得见的地面落在的房间也走这条路：
+//   1. 在服务端地图生成器上设「看得见」（0x52d660(数据版本, 生成器, 关卡号, 格 x, 格 y, 0)，「看得见」计数（关卡房间 +0x2a）为 0 时才设）：
+//      游戏照常建这间房，下一拍按原版规则放怪（活动房间 +0x54 位 0 = 放过了，0x5d3b00）；
+//   2. 放过之后用原版的 0x633100 把我们的客户端加进这间房：客户端建地面，收到房间里的怪；
+//   3. 接着让这间房的怪睡回去（删 AI 和回血两类事件，同 0x633300 在房间没人看时的做法）：远处的怪站着不动，不会隔着几间房发现人物；
+//      不给它们发移动，站着不动也就对得上。走近后由下面的剪口叫醒，和原版走进一间房一样。
+// 三个剪口（patch_nso.py，hle.h SVC_HOST_WIDE_*）：
+//   svc #0x91 客户端换房间时加相邻房间的调用（0x5dbaa0）：要加的是我们已经加过的房间时不再加（表里不能有两份，单位也不能再发一次），
+//             改由游戏接管，只把怪叫醒；
+//   svc #0x92 客户端换房间时改地图状态的调用（0x5db9d4）：记下客户端；新房间为空（换幕）或在另一个生成器里时，先按原版做法撤掉我们加的房间；
+//   svc #0x93 客户端离局时改地图状态的两处调用（0x5db044 / 0x5db0a4）：客户端马上要释放，只从房间表里摘掉（不发包），不留野指针。
+// 旧导入包没有这些剪口，记不下客户端，这里什么都不做。每 6 帧做一次（游戏主线程，和服务端拍同一条线程、在两拍之间），最多同时 24 间，
+// 每次最多新设 2 间、新加 2 间，只到人物前方 240 子格（6 间房），镜头 1.5 秒没再看到的撤掉。测试开关 DM_CAM_WIDE=0 关掉（缺省随镜头开）。
+// Far rooms and their monsters for the over-the-shoulder / first-person camera (the far black blocks since #185). The server keeps, per room, a list of the
+// clients that see it (room +0x68, count +0x70): when the character changes rooms (the client room change, around 0x5db940) the new neighbour rooms are
+// added one by one (0x633100: sends 0x07 so the client builds the room's ground, sends every unit in the room to the client and wakes the room's
+// monsters) and the ones left behind are removed (0x633300: removes the units, puts the monsters back to sleep when nobody sees the room, sends 0x08 so
+// the client drops the ground). The perspective camera sees past the neighbour rooms: farther rooms are not built on the client (black blocks), and the
+// server never sent their monsters, so they pop up only when the character gets close.
+// With the camera on, rooms under the ground the camera can see take the same path:
+//   1. set "in sight" on the server's map generator (0x52d660(data version, generator, level id, cell x, cell y, 0), acting only when the "in sight"
+//      count (level room +0x2a) is 0): the game builds the room as usual and places its monsters by the original rules on the next tick (active room
+//      +0x54 bit 0 = done, 0x5d3b00);
+//   2. once placed, the original 0x633100 adds our client to the room: the client builds the ground and receives the room's monsters;
+//   3. then the room's monsters go back to sleep (their AI and regeneration events are deleted, as 0x633300 does when nobody sees a room): far monsters
+//      stand still and cannot spot the character from rooms away; their movement is not sent, and standing still keeps them in step. When the
+//      character gets close the cuts below wake them, the same as walking into a room in the original game.
+// Three cuts (patch_nso.py, hle.h SVC_HOST_WIDE_*):
+//   svc #0x91 the call that adds a neighbour room during a client room change (0x5dbaa0): a room we already added is not added again (the list must
+//             not hold the client twice, and the units must not be sent twice); the game takes it over and only its monsters are woken;
+//   svc #0x92 the call that updates the map status during a client room change (0x5db9d4): records the client; when the new room is empty (act
+//             change) or in another generator, our rooms are first removed the original way;
+//   svc #0x93 the two calls that update the map status when a client leaves the game (0x5db044 / 0x5db0a4): the client is about to be freed, so it
+//             is only taken off the room lists (no packets) and no stale pointer is left.
+// An old import pack has none of these cuts, the client is never recorded and nothing happens here. Runs every 6 frames (game main thread, the same
+// thread as the server tick, between ticks), at most 24 rooms at once, at most 2 new sets and 2 new adds per run, only up to 240 sub-cells (6 rooms) ahead of
+// the character; rooms the camera has not seen for 1.5 s are removed. Test switch DM_CAM_WIDE=0 turns it off (by default it follows the camera).
+#define CW_MAX 24
+typedef void (*cw_sight_fn)(int, uint64_t, uint32_t, int, int, uint64_t);
+typedef void (*cw_room_fn)(uint64_t, uint64_t, uint64_t);
+static struct {
+    uint64_t cl, drlg; int n; unsigned handed, woke;
+    struct { uint64_t rex, room; uint32_t lid; int32_t tx, ty; uint64_t seen; uint8_t cli, xfer; } r[CW_MAX];
+} g_cw;
+static uint64_t cw_drlg_of(uint64_t room) {
+    const uint64_t rex = room ? *(uint64_t *)(room + 0x18) : 0, lv = rex ? *(uint64_t *)(rex + 0x90) : 0;
+    return lv ? *(uint64_t *)(lv + 0x1c8) : 0; }
+static int cw_has_client(uint64_t room, uint64_t cl) {
+    const uint64_t n = *(uint64_t *)(room + 0x70), *l = (const uint64_t *)(uintptr_t)*(uint64_t *)(room + 0x68);
+    for (uint64_t i = 0; l && i < n && i < 64; i++) if (l[i] == cl) return 1;
+    return 0; }
+static int cw_level_alive(uint64_t drlg, uint32_t lid) {
+    int k = 0;
+    for (uint64_t l = drlg ? *(uint64_t *)(drlg + 0x868) : 0; l && k < 512; l = *(uint64_t *)(l + 0x1b8), k++) if (*(uint32_t *)(l + 0x1f8) == lid) return 1;
+    return 0; }
+// 房间里的怪睡回去：同 0x633300 房间没人看时，逐个怪物（单位 +0 = 1）删事件链（+0x148，下一个 +0x38，类型在 +0）里的 2（AI）和 3（回血），0x5eb010(G, 事件)
+// Put the room's monsters back to sleep: as 0x633300 does when nobody sees the room, for each monster (unit +0 = 1) delete the events of type 2 (AI) and 3
+// (regeneration) from its event chain (+0x148, next +0x38, type at +0) with 0x5eb010(G, event)
+static void cw_sleep(uint8_t *b, uint64_t G, uint64_t room) {
+    for (uint64_t u = *(uint64_t *)(room + 0xa8); u; u = *(uint64_t *)(u + 0x160)) {
+        if (*(uint32_t *)u != 1) continue;
+        for (int t = 2; t <= 3; t++)
+            for (uint64_t e = *(uint64_t *)(u + 0x148), nx; e; e = nx) {
+                nx = *(uint64_t *)(e + 0x38);
+                if (*(uint8_t *)e == t) ((void (*)(uint64_t, uint64_t))(b + 0x5eb010))(G, e); } } }
+// 叫醒：同 0x633100 里房间第一个客户端加进来时，逐个怪物调 0x686b80(G, 怪, 0)
+// Wake up: as 0x633100 does when the first client joins a room, call 0x686b80(G, monster, 0) for each monster
+static void cw_wake(uint8_t *b, uint64_t G, uint64_t room) {
+    for (uint64_t u = *(uint64_t *)(room + 0xa8); u; u = *(uint64_t *)(u + 0x160))
+        if (*(uint32_t *)u == 1) { ((void (*)(uint64_t, uint64_t, int))(b + 0x686b80))(G, u, 0); g_cw.woke++; } }
+// 撤第 i 间：客户端在表里时 silent = 0 走原版 0x633300（撤单位、发 0x08），silent = 1 只摘表（0x5599a0）；再撤我们在服务端设的「看得见」
+// Remove room i: with the client on its list, silent = 0 goes through the original 0x633300 (removes the units, sends 0x08) and silent = 1 only takes it
+// off the list (0x5599a0); then clear the "in sight" we set on the server
+static void cw_drop(uint8_t *b, int i, int silent) {
+    const uint64_t cl = g_cw.cl, G = cl ? *(uint64_t *)(cl + 0x2e0) : 0;
+    if (g_cw.r[i].cli && G) {
+        const uint64_t room = g_cw.r[i].room;
+        if (*(uint64_t *)(g_cw.r[i].rex + 0x58) == room && cw_has_client(room, cl)) {
+            if (silent) ((void (*)(uint64_t, uint64_t))(b + 0x5599a0))(room, cl);
+            else ((cw_room_fn)(b + 0x633300))(G, room, cl); }
+        else LOG("【红】远处房间：关卡 %u 的房间已不是记下的那间或表里没有客户端，跳过撤客户端", g_cw.r[i].lid); }
+    if (G && cw_level_alive(g_cw.drlg, g_cw.r[i].lid))
+        ((cw_sight_fn)(b + 0x52d930))(*(uint8_t *)(G + 0x106), g_cw.drlg, g_cw.r[i].lid, g_cw.r[i].tx, g_cw.r[i].ty, 0);
+    g_cw.r[i] = g_cw.r[--g_cw.n]; }
+static void cw_release_all(uint8_t *b, int silent, const char *why) {
+    const int n = g_cw.n;
+    while (g_cw.n) cw_drop(b, g_cw.n - 1, silent);
+    if (n) LOG("远处房间：%s，撤掉 %d 间", why, n); }
+static void cw_ground_suspend(void);
+// svc #0x91（0x5dbaa0，客户端换房间里 bl 0x633100(G, 房间, 客户端)）
+// svc #0x91 (0x5dbaa0, bl 0x633100(G, room, client) in the client room change)
+void svc_wide_add(uint64_t *regs) {
+    uint8_t *b = wb(); const uint64_t G = regs[0], room = regs[1], cl = regs[2];
+    const uint64_t rex = room ? *(uint64_t *)(room + 0x18) : 0;
+    for (int i = 0; rex && cl == g_cw.cl && i < g_cw.n; i++) {
+        if (g_cw.r[i].rex != rex || g_cw.r[i].xfer) continue;
+        const int ours = g_cw.r[i].cli && g_cw.r[i].room == room && cw_has_client(room, cl);
+        g_cw.r[i].xfer = 1; g_cw.r[i].cli = 0;
+        if (ours) { g_cw.handed++; if (*(uint64_t *)(room + 0x70) <= 1) cw_wake(b, G, room); return; }
+        break; }
+    ((cw_room_fn)(b + 0x633100))(G, room, cl); }
+// svc #0x92（0x5db9d4，客户端换房间里 bl 0x52daf0(数据版本, 旧关卡房间, 新关卡房间)；x21 = 客户端，x20 = 新活动房间）
+// svc #0x92 (0x5db9d4, bl 0x52daf0(data version, old level room, new level room) in the client room change; x21 = client, x20 = new active room)
+void svc_wide_room(uint64_t *regs) {
+    uint8_t *b = wb(); const uint64_t cl = regs[21], nroom = regs[20];
+    if (cl && cl != g_cw.cl) {
+        if (g_cw.n) { LOG("【红】远处房间：客户端换了但还记着 %d 间，丢掉记录", g_cw.n); g_cw.n = 0; }
+        g_cw.cl = cl; }
+    if (cl == g_cw.cl && (!nroom || (g_cw.drlg && cw_drlg_of(nroom) != g_cw.drlg))) {
+        cw_ground_suspend();
+        if (g_cw.n) cw_release_all(b, 0, nroom ? "换到另一个地图生成器" : "离开房间（换幕）"); }
+    ((void (*)(int, uint64_t, uint64_t))(b + 0x52daf0))((int)regs[0], regs[1], regs[2]); }
+// svc #0x93（0x5db044 / 0x5db0a4，客户端离局里 bl 0x52daf0；x22 = 客户端）
+// svc #0x93 (0x5db044 / 0x5db0a4, bl 0x52daf0 when a client leaves the game; x22 = client)
+void svc_wide_leave(uint64_t *regs) {
+    uint8_t *b = wb(); const uint64_t cl = regs[22];
+    if (cl && cl == g_cw.cl) { cw_ground_suspend(); cw_release_all(b, 1, "离局"); g_cw.cl = 0; g_cw.drlg = 0; }
+    ((void (*)(int, uint64_t, uint64_t))(b + 0x52daf0))((int)regs[0], regs[1], regs[2]); }
+// 远处房间的地面：客户端画地面只走人物所在（客户端）房间的相邻表（活动房间 +0 指针、+0x40 个数），相邻那一圈以外的房间建好了也不画——
+// 远处黑块就是这样来的（2026-11-30 Redmi 实测：把远处房间接到这张表后面，黑块没了，上面站着的怪也有了地面）。这里每帧把我们持有、客户端那边也
+// 「看得见」的远处房间接在表尾：
+//   · 表换成游戏自己的分配器（main+0x3115be8，虚表 +0x10 分配(对象, 字节, 对齐) / +0x28 释放(对象, 指针)，之前先调 0xdfc05c 确保已初始化）分配的
+//     大一号数组：容量 = 关卡房间的邻近房间数（+0x18，游戏重建相邻表时最多写这么多）+ CW_MAX；原数组用同一个分配器释放。房间以后被游戏释放时连同
+//     这个数组一起放掉，和原版一样；
+//   · 表尾只接「客户端那份关卡房间的『看得见』计数（+0x2a）非 0、活动房间（+0x58）在」的房间，每帧重新核：客户端自己撤了（传送后 0x2c0f50 会把
+//     相邻表里的房间都撤一遍）或我们撤了（0x633300 发 0x08），下一帧就不再接，表里不留可能被释放的房间；
+//   · 游戏重建相邻表（有房间建好时 0x559380 重写邻居的表）只写前面那段并改个数，下一帧再接上；人物换了房间，旧房间的个数改回它自己那段；
+//   · 换幕 / 离局前（服务端剪口 svc #0x92 / #0x93，同一条线程、早于客户端拆房间）先把表尾摘掉并暂停，直到客户端的地图生成器换了：拆房间时
+//     逐个房间挪单位要查相邻表，表里不能有已经放掉的远处房间。
+// The ground of far rooms: the client draws ground only through the neighbour list of the (client) room the character is in (active room +0 pointer,
+// +0x40 count); rooms beyond that ring are not drawn even when built -- that is where the far black blocks come from (Redmi, 2026-11-30: with the far
+// rooms appended to this list the black block went away, and the monsters standing there got their ground). Every frame the far rooms we hold that the
+// client also has "in sight" are appended to the end of the list:
+//   · the list becomes a larger array from the game's own allocator (main+0x3115be8, vtable +0x10 alloc(object, bytes, alignment) / +0x28 free(object,
+//     pointer), with 0xdfc05c called first to make sure it is initialised): capacity = the level room's neighbour count (+0x18, the most a rebuild by
+//     the game writes) + CW_MAX; the original array is freed with the same allocator. When the game frees the room later it frees this array with it,
+//     as in the original game;
+//   · only rooms whose client-side level room has a non-zero "in sight" count (+0x2a) and an active room (+0x58) are appended, checked again every frame:
+//     if the client drops one itself (after a warp 0x2c0f50 drops every room on the neighbour list) or we drop it (0x633300 sends 0x08), it is left out
+//     from the next frame on, so the list never holds a room that may be freed;
+//   · a rebuild of the list by the game (0x559380 rewrites the neighbours' lists when a room is built) only writes the front part and resets the count,
+//     and the tail is appended again on the next frame; when the character changes rooms, the old room's count goes back to its own part;
+//   · before an act change / leaving the game (server cuts svc #0x92 / #0x93, the same thread, before the client tears its rooms down) the tail is taken
+//     off and appending pauses until the client's map generator changes: tearing rooms down moves units room by room through the neighbour lists, and
+//     those must not hold a far room that has already been freed.
+static struct {
+    uint64_t cdr, room, suspend_fr; int32_t base, nprev, suspend;
+    uint64_t prev[CW_MAX];
+    struct { uint64_t rex, crex; } map[CW_MAX]; int nmap;
+    struct { uint64_t room, arr; int32_t cap; } own[16]; int nown;
+} g_cg;
+static unsigned fr_mod16;
+static uint64_t cg_alloc(uint8_t *b, size_t bytes) {
+    ((void (*)(void))(b + 0xdfc05c))();
+    const uint64_t obj = (uint64_t)(uintptr_t)(b + 0x3115be8), vt = *(uint64_t *)obj;
+    return ((uint64_t (*)(uint64_t, uint64_t, uint64_t))(uintptr_t)*(uint64_t *)(vt + 0x10))(obj, bytes, 8); }
+static void cg_free(uint8_t *b, uint64_t p) {
+    ((void (*)(void))(b + 0xdfc05c))();
+    const uint64_t obj = (uint64_t)(uintptr_t)(b + 0x3115be8), vt = *(uint64_t *)obj;
+    ((void (*)(uint64_t, uint64_t))(uintptr_t)*(uint64_t *)(vt + 0x28))(obj, p); }
+// 表尾还是上一帧接的那些（游戏没重写过）就把个数改回本来那段
+// If the tail is still what was appended last frame (the game has not rewritten it), put the count back to the room's own part
+static void cg_trim(void) {
+    const uint64_t r = g_cg.room; g_cg.room = 0; if (!r) return;
+    const uint64_t *a = (const uint64_t *)(uintptr_t)*(uint64_t *)r; const int32_t n = *(int32_t *)(r + 0x40);
+    if (a && n == g_cg.base + g_cg.nprev) { int same = 1; for (int i = 0; i < g_cg.nprev; i++) if (a[g_cg.base + i] != g_cg.prev[i]) same = 0; if (same) *(int32_t *)(r + 0x40) = g_cg.base; }
+    g_cg.nprev = 0; }
+// 服务端剪口调：换幕 / 离局前摘掉并暂停 | Called from the server cuts: take the tail off and pause before an act change / leaving the game
+static void cw_ground_suspend(void) { cg_trim(); g_cg.suspend = 1; g_cg.suspend_fr = dm_guest_frame(); }
+static uint64_t cg_client_rex(uint64_t cdr, uint64_t rex) {
+    for (int i = 0; i < g_cg.nmap; i++) if (g_cg.map[i].rex == rex) return g_cg.map[i].crex;
+    const int32_t rx = *(int32_t *)(rex + 0x60), ry = *(int32_t *)(rex + 0x64); uint64_t cr = 0; int cnt = 0;
+    for (uint64_t l = *(uint64_t *)(cdr + 0x868); l && !cr && cnt < 16384; l = *(uint64_t *)(l + 0x1b8))
+        for (uint64_t r = *(uint64_t *)(l + 0x10); r && cnt < 16384; r = *(uint64_t *)(r + 0x48), cnt++)
+            if (*(int32_t *)(r + 0x60) == rx && *(int32_t *)(r + 0x64) == ry) { cr = r; break; }
+    if (cr) { if (g_cg.nmap >= CW_MAX) g_cg.nmap = 0; g_cg.map[g_cg.nmap].rex = rex; g_cg.map[g_cg.nmap].crex = cr; g_cg.nmap++; }
+    return cr; }
+static int cw_wide_env(void);
+static void w_cam_wide_ground(void) {
+    int dm_cam_mode(void);
+    uint8_t *b = wb(); if (!b) return;
+    const uint64_t cact = *(uint64_t *)(b + 0x2d20bd0), cdr = cact ? *(uint64_t *)(cact + 0x70) : 0;
+    // 地图生成器换了：旧的连同房间和数组由游戏整个放掉，只清记录
+    // The map generator changed: the old one is freed by the game with its rooms and arrays; only the records are cleared
+    if (cdr != g_cg.cdr) { memset(&g_cg, 0, sizeof g_cg); g_cg.cdr = cdr; }
+    // 暂停后生成器 10 秒都没换（不是换幕的空房间切换）：恢复。换幕时客户端收到服务端的换幕包几帧内就拆房间、换生成器
+    // Paused but the generator has not changed for 10 s (a switch to no room that was not an act change): resume. On an act change the client tears its
+    // rooms down and switches generators within a few frames of the server's act packet
+    if (g_cg.suspend && dm_guest_frame() - g_cg.suspend_fr > 600) g_cg.suspend = 0;
+    const uint64_t pl = w_player(), pp = pl ? *(uint64_t *)(pl + 0x38) : 0, room = pp ? *(uint64_t *)(pp + 0x20) : 0;
+    const int on = cdr && room && !g_cg.suspend && cw_wide_env() && dm_cam_mode() > 0 && g_cw.cl;
+    if (g_cg.room && (g_cg.room != room || !on)) cg_trim();
+    if (!on) return;
+    // 这一帧要接的：我们持有、已把客户端加进去的房间，客户端那份看得见、有活动房间
+    // To append this frame: rooms we hold with our client added, whose client copy is in sight and has an active room
+    uint64_t ext[CW_MAX]; int ne = 0;
+    for (int i = 0; i < g_cw.n; i++) {
+        if (!g_cw.r[i].cli) continue;
+        const uint64_t cr = cg_client_rex(cdr, g_cw.r[i].rex), ca = cr && *(uint16_t *)(cr + 0x2a) ? *(uint64_t *)(cr + 0x58) : 0;
+        if (ca && ca != room) ext[ne++] = ca; }
+    uint64_t *a = (uint64_t *)(uintptr_t)*(uint64_t *)room; int32_t n = *(int32_t *)(room + 0x40);
+    // 本来那段：上一帧接的还在表尾就去掉，否则（游戏重写过 / 新房间）整张表都是本来的
+    // The room's own part: if last frame's tail is still there, leave it out; otherwise (rewritten by the game / a new room) the whole list is its own
+    int32_t base = n;
+    if (room == g_cg.room && a && n == g_cg.base + g_cg.nprev) { int same = 1; for (int i = 0; i < g_cg.nprev; i++) if (a[g_cg.base + i] != g_cg.prev[i]) same = 0; if (same) base = g_cg.base; }
+    int k = 0;
+    for (int i = 0; i < ne; i++) { int dup = 0; for (int j = 0; j < base; j++) if (a && a[j] == ext[i]) dup = 1; if (!dup) ext[k++] = ext[i]; }
+    ne = k;
+    // 容量：我们换过的数组记着容量，否则是游戏按邻近房间数分配的
+    // Capacity: arrays we replaced record their capacity; otherwise the game allocated it by the neighbour count
+    int32_t cap = (int32_t)*(uint32_t *)(*(uint64_t *)(room + 0x18) + 0x18); int oi = -1;
+    for (int i = 0; i < g_cg.nown; i++) if (g_cg.own[i].room == room && g_cg.own[i].arr == (uint64_t)(uintptr_t)a) { cap = g_cg.own[i].cap; oi = i; }
+    if (base + ne > cap) {
+        const int32_t nc = (int32_t)*(uint32_t *)(*(uint64_t *)(room + 0x18) + 0x18) + CW_MAX;
+        if (base + ne > nc) ne = nc - base;
+        const uint64_t na = cg_alloc(b, (size_t)nc * 8); if (!na) return;
+        memset((void *)(uintptr_t)na, 0, (size_t)nc * 8);
+        if (a) memcpy((void *)(uintptr_t)na, a, (size_t)base * 8);
+        *(uint64_t *)room = na;
+        if (a) cg_free(b, (uint64_t)(uintptr_t)a);
+        a = (uint64_t *)(uintptr_t)na; cap = nc;
+        if (oi < 0) { oi = g_cg.nown < 16 ? g_cg.nown++ : (int)(fr_mod16++ % 16); }
+        g_cg.own[oi].room = room; g_cg.own[oi].arr = na; g_cg.own[oi].cap = nc;
+        { static int lg; if (lg++ < 20) LOG("远处房间地面：人物房间的相邻表换成容量 %d 的数组（本来 %d 间）", nc, base); } }
+    for (int i = 0; i < ne; i++) a[base + i] = ext[i];
+    *(int32_t *)(room + 0x40) = base + ne;
+    g_cg.room = room; g_cg.base = base; g_cg.nprev = ne; memcpy(g_cg.prev, ext, (size_t)ne * 8);
+}
+static int cw_wide_env(void) {
+    static int env = -1;
+    if (env < 0) { const char *e = getenv("DM_CAM_WIDE"); env = !(e && e[0] == '0'); if (!env) LOG("远处房间：DM_CAM_WIDE=0，关掉"); }
+    return env; }
+static void w_cam_wide_step(void) {
+    int dm_cam_mode(void); int dm_cam_view_ground(float *xz, float *raw, int max, float dmax); uint64_t dm_diag_srv_game(void);
+    const int env = cw_wide_env();
+    uint8_t *b = wb(); if (!b) return;
+    const uint64_t fr = dm_guest_frame(); if (fr % 6) return;
+    const uint64_t cl = g_cw.cl; if (!cl) return;
+    // 局已经没了（没经过离局那条路）：记录作废，什么都不调
+    // The game is gone (not through the leave path): forget the records and call nothing
+    const uint64_t G = dm_diag_srv_game();
+    if (!G || *(uint64_t *)(cl + 0x2e0) != G) { if (g_cw.n) LOG("【红】远处房间：局已不在，丢掉 %d 间记录", g_cw.n); g_cw.n = 0; g_cw.cl = 0; return; }
+    const uint64_t room = *(uint64_t *)(cl + 0x2f0), drlg = cw_drlg_of(room); if (!drlg) return;
+    if (g_cw.n && drlg != g_cw.drlg) { LOG("【红】远处房间：生成器换了但还记着 %d 间，丢掉记录", g_cw.n); g_cw.n = 0; }
+    g_cw.drlg = drlg;
+    { static int lg; if (!lg++) LOG("远处房间：剪口在，镜头开着时镜头看得见的远处房间连同里面的怪一起载入%s", env ? "" : "（已被 DM_CAM_WIDE=0 关掉）"); }
+    if (!env || dm_cam_mode() <= 0) { cw_release_all(b, 0, "镜头关"); return; }
+    const int ver = *(uint8_t *)(G + 0x106);
+    const uint64_t plv = *(uint64_t *)(*(uint64_t *)(room + 0x18) + 0x90);
+    const uint64_t *adj = (const uint64_t *)(uintptr_t)*(uint64_t *)room; const int nadj = *(int32_t *)(room + 0x40);
+    // 3D 世界 = 子格 × DM_CAM_SUB（缺省 2，同 w_cam_clear），1 格 = 5 子格：世界单位 ÷ (5 × sub) = 格；240 子格（6 间房）= 480 世界单位
+    // 3D world = sub-cell x DM_CAM_SUB (default 2, as in w_cam_clear), 1 cell = 5 sub-cells: world units / (5 x sub) = cells; 240 sub-cells (6 rooms) =
+    // 480 world units
+    static float sub = -1;
+    if (sub < 0) { const char *e = getenv("DM_CAM_SUB"); sub = e ? (float)atof(e) : 2.0f; }
+    float xz[60], raw[30]; char cat[31];
+    const int np = dm_cam_view_ground(xz, raw, 30, 240.0f * sub);
+    // 点落在哪间房：先找人物所在关卡，再找生成器里别的已建关卡（野外关卡挨着，镜头越过边界看到的是隔壁关卡的房间）。房间 +0x60..+0x6c 是格坐标矩形
+    // Which room each point falls in: first the character's level, then the generator's other built levels (wilderness levels border each other, and past
+    // a border the camera sees the next level's rooms). Room +0x60..+0x6c is the cell rectangle
+    int set = 0, near = 0, miss = 0, busy = 0, added = 0, dropped = 0;
+    for (int k = 0; k < np; k++) {
+        const int tx = (int)floorf(xz[2 * k] / (5.0f * sub)), ty = (int)floorf(xz[2 * k + 1] / (5.0f * sub)); uint64_t rex = 0, rlv = 0; int cnt = 0;
+        for (uint64_t l = plv, li = 0; l && !rex && li < 256; l = li ? *(uint64_t *)(l + 0x1b8) : *(uint64_t *)(drlg + 0x868), li++) {
+            if (li && l == plv) continue;
+            for (uint64_t r = *(uint64_t *)(l + 0x10); r && cnt < 16384; r = *(uint64_t *)(r + 0x48), cnt++) {
+                const int32_t rx = *(int32_t *)(r + 0x60), ry = *(int32_t *)(r + 0x64);
+                if (tx >= rx && tx < rx + *(int32_t *)(r + 0x68) && ty >= ry && ty < ry + *(int32_t *)(r + 0x6c)) { rex = r; rlv = l; break; } } }
+        cat[k] = 'm';
+        if (!rex) { miss++; continue; }
+        int in_adj = 0;
+        for (int a = 0; adj && a < nadj && a < 64; a++) if (adj[a] && *(uint64_t *)(adj[a] + 0x18) == rex) in_adj = 1;
+        cat[k] = 'n';
+        if (in_adj) { near++; continue; }
+        int i = 0; while (i < g_cw.n && g_cw.r[i].rex != rex) i++;
+        cat[k] = 'h';
+        if (i < g_cw.n) { g_cw.r[i].seen = fr; continue; }
+        cat[k] = 'b';
+        if (*(uint16_t *)(rex + 0x2a)) { busy++; continue; }
+        cat[k] = 'f';
+        if (g_cw.n >= CW_MAX || set >= 2) continue;
+        cat[k] = 's';
+        const uint32_t rid = *(uint32_t *)(rlv + 0x1f8);
+        const int32_t cx = *(int32_t *)(rex + 0x60) + *(int32_t *)(rex + 0x68) / 2, cy = *(int32_t *)(rex + 0x64) + *(int32_t *)(rex + 0x6c) / 2;
+        ((cw_sight_fn)(b + 0x52d660))(ver, drlg, rid, cx, cy, 0);
+        if (*(uint16_t *)(rex + 0x2a)) {
+            g_cw.r[g_cw.n].rex = rex; g_cw.r[g_cw.n].room = 0; g_cw.r[g_cw.n].lid = rid; g_cw.r[g_cw.n].tx = cx; g_cw.r[g_cw.n].ty = cy;
+            g_cw.r[g_cw.n].seen = fr; g_cw.r[g_cw.n].cli = 0; g_cw.r[g_cw.n].xfer = 0; g_cw.n++; set++; }
+        else { static int lg; if (lg++ < 5) LOG("【黄】远处房间：关卡 %u 格 (%d, %d) 设了「看得见」计数仍是 0", rid, cx, cy); } }
+    // 放过怪的房间把客户端加进去，随即让怪睡回去；客户端已在表里（游戏自己加了）就交给游戏
+    // Rooms whose monsters have been placed get our client, and their monsters go straight back to sleep; if the client is already on the list (the game
+    // added it itself), the room is handed to the game
+    for (int i = 0; i < g_cw.n && added < 2; i++) {
+        if (g_cw.r[i].cli || g_cw.r[i].xfer) continue;
+        const uint64_t rm = *(uint64_t *)(g_cw.r[i].rex + 0x58);
+        if (!rm || !(*(uint32_t *)(rm + 0x54) & 1)) continue;
+        if (cw_has_client(rm, cl)) { g_cw.r[i].xfer = 1; continue; }
+        ((cw_room_fn)(b + 0x633100))(G, rm, cl);
+        cw_sleep(b, G, rm);
+        g_cw.r[i].room = rm; g_cw.r[i].cli = 1; added++; }
+    // 交给游戏的撤掉我们的「看得见」；镜头 1.5 秒没再看到的整间撤掉
+    // Rooms handed to the game drop our "in sight"; rooms the camera has not seen for 1.5 s are removed entirely
+    for (int i = 0; i < g_cw.n; ) {
+        if (g_cw.r[i].xfer || fr - g_cw.r[i].seen > 90) { cw_drop(b, i, 0); dropped++; }
+        else i++; }
+    if (set || added || dropped) { static int lg; if (lg++ < 200) LOG("远处房间：设 %d、加 %d、撤 %d，现持 %d 间（地面点 %d 个）", set, added, dropped, g_cw.n, np); }
+    // 诊断：每 2 秒一行
+    // Diagnostic: one line every 2 s
+    { static uint64_t last; static int lg;
+      if (fr - last >= 120 && lg < 60) { last = fr; lg++;
+          int c = 0; for (int i = 0; i < g_cw.n; i++) c += g_cw.r[i].cli;
+          LOG("远处房间：地面点 %d 个（第一个在格 %d,%d；人物房间从格 %d,%d 起），落在相邻房间 %d、别人设的 %d、哪间已建关卡都没有 %d；现持 %d 间（已加客户端 %d），累计交给游戏 %u 间、叫醒怪 %u 只",
+              np, np ? (int)floorf(xz[0] / (5.0f * sub)) : 0, np ? (int)floorf(xz[1] / (5.0f * sub)) : 0, *(int32_t *)(room + 0x90), *(int32_t *)(room + 0x94),
+              near, busy, miss, g_cw.n, c, g_cw.handed, g_cw.woke);
+          // 每个点：相对人物房间起点的格偏移、收之前的距离（格）、去向（n 相邻 h 已持 b 别人设的 f 满了 / 本次限额 s 本次设 m 没找到）
+          // Each point: cell offset from the character's room origin, distance before clamping (cells), outcome (n neighbour, h held, b set by
+          // someone else, f full / over this run's quota, s set this run, m not found)
+          static int dg = -1; if (dg < 0) { const char *e = getenv("DM_CAM_WIDE_DIAG"); dg = e && e[0] == '1'; }
+          char o[700]; size_t L = 0; o[0] = 0;
+          for (int k = 0; dg && k < np; k++) L += (size_t)snprintf(o + L, L < sizeof o ? sizeof o - L : 0, " %d,%d/%.0f%c",
+              (int)floorf(xz[2 * k] / (5.0f * sub)) - *(int32_t *)(room + 0x90), (int)floorf(xz[2 * k + 1] / (5.0f * sub)) - *(int32_t *)(room + 0x94),
+              raw[k] / (5.0f * sub), cat[k]);
+          if (dg) LOG("远处房间：各点%s", o);
+          // 已持的房间在客户端那边：客户端地图生成器（main+0x2d20bd0 幕 +0x70）里同一格矩形的关卡房间，状态 +0x70、「看得见」计数 +0x2a、活动房间 +0x58
+          // Held rooms on the client side: the level room with the same cell rectangle in the client's map generator (main+0x2d20bd0 act +0x70), its
+          // status +0x70, "in sight" count +0x2a and active room +0x58
+          const uint64_t cact = *(uint64_t *)(b + 0x2d20bd0), cdr = cact ? *(uint64_t *)(cact + 0x70) : 0; L = 0; o[0] = 0;
+          for (int i = 0; dg && cdr && i < g_cw.n; i++) {
+              const int32_t rx = *(int32_t *)(g_cw.r[i].rex + 0x60), ry = *(int32_t *)(g_cw.r[i].rex + 0x64); uint64_t cr = 0; int cnt = 0;
+              for (uint64_t l = *(uint64_t *)(cdr + 0x868); l && !cr && cnt < 16384; l = *(uint64_t *)(l + 0x1b8))
+                  for (uint64_t r = *(uint64_t *)(l + 0x10); r && cnt < 16384; r = *(uint64_t *)(r + 0x48), cnt++)
+                      if (*(int32_t *)(r + 0x60) == rx && *(int32_t *)(r + 0x64) == ry) { cr = r; break; }
+              // 客户端活动房间：+0x54 标志，+0x8 砖表（墙 +8、地 +0x18、顶 +0x28 块数）
+              // Client active room: +0x54 flags, +0x8 tile lists (wall +8, floor +0x18, roof +0x28 counts)
+              const uint64_t ca = cr ? *(uint64_t *)(cr + 0x58) : 0, tl = ca ? *(uint64_t *)(ca + 0x8) : 0;
+              L += (size_t)snprintf(o + L, L < sizeof o ? sizeof o - L : 0, " %d,%d:%s L%u s%u f%x/%x a%x t%d/%d/%d", rx - *(int32_t *)(room + 0x90), ry - *(int32_t *)(room + 0x94),
+                  !cr ? "无" : *(uint64_t *)(cr + 0x58) ? (*(uint16_t *)(cr + 0x2a) ? "建+看" : "建") : (*(uint16_t *)(cr + 0x2a) ? "看" : "空"),
+                  g_cw.r[i].lid, cr ? *(uint32_t *)(cr + 0x70) : 99u, *(uint32_t *)(g_cw.r[i].rex + 0x50), cr ? *(uint32_t *)(cr + 0x50) : 0u,
+                  ca ? *(uint32_t *)(ca + 0x54) : 0u, tl ? *(int32_t *)(tl + 8) : -1, tl ? *(int32_t *)(tl + 0x18) : -1, tl ? *(int32_t *)(tl + 0x28) : -1); }
+          if (dg) LOG("远处房间：已持房间在客户端（相对人物房间的格偏移：无 = 客户端没这间、建 = 有活动房间、看 = 「看得见」计数非 0；L 关卡号、s 客户端状态、f 服务端 / 客户端标志）人物关卡 %u%s",
+              *(uint32_t *)(plv + 0x1f8), o); } }
+}
 void dm_world_pump(void) {   // 取手柄处每帧调 | Called every frame at the controller poll
 #if TARGET_OS_OSX
     w_mouse_cancel_pending();
@@ -796,6 +1142,8 @@ void dm_world_pump(void) {   // 取手柄处每帧调 | Called every frame at th
     w_test_xy_step();
     uint8_t *b = wb(); if (!b) return;
     DM_PROF(0, "w.cam", w_cam_clear());
+    DM_PROF(0, "w.cam_wide", w_cam_wide_step());
+    DM_PROF(0, "w.cam_ground", w_cam_wide_ground());
     w_cam_zoom(b);
     if (g_it.active) w_interaction_poll(w_player(), dm_guest_frame());
     DM_PROF(0, "w.watch", w_watch_step(b));

@@ -148,6 +148,20 @@ CUTS = {'db0507f36b84200ac05f75d76ed5026f': [
     # → svc #0x8a (player) / #0x8b (corpse): the host forwards the call as is; when the run is entered in town it instead picks the point by "waypoint cell 13 + a fixed safe distance", and the player, corpse and mercenary are placed in one go by the original game (the player is no longer moved by a level change on tick 2, and the corpse no longer stays at the original spawn point) (dm_townwp.c svc_join_spawn)
     (0x5d8040, 'a005fe97', '411100d4', '玩家进局取出生点调用点 bl 0x5596c0 → svc #0x8a：宿主原样代调，进局在城镇时出生点换成小站旁（hle.h SVC_HOST_JOIN_SPAWN）', '仅宿主'),
     (0x5d8400, 'b004fe97', '611100d4', '进局给尸体取落点调用点 bl 0x5596c0 → svc #0x8b：同上，尸体与人取同一个点（hle.h SVC_HOST_JOIN_CORPSE）', '仅宿主'),
+    # 远处房间（仅宿主，dm_world.c）：越肩 / 第一人称镜头开着时，镜头看得见的远处房间连同里面的怪由宿主加进服务端「谁看得见这间房」的客户端表。
+    # 客户端换房间（0x5db940 一带）加相邻房间 bl 0x633100(G, 房间, 客户端) → svc #0x91：我们已加过的房间不再加，交给游戏并叫醒怪；
+    # 同一函数改地图状态 bl 0x52daf0(数据版本, 旧, 新) → svc #0x92：记下客户端，换幕前按原版撤掉我们加的房间；
+    # 客户端离局改地图状态的两处 bl 0x52daf0 → svc #0x93：从我们加的房间表里摘掉客户端（不发包），客户端释放后不留野指针。四处宿主都原样代调
+    # Far rooms (host only, dm_world.c): with the over-the-shoulder / first-person camera on, the host adds far rooms the camera can see, monsters included,
+    # to the server's per-room list of clients that see the room. The client room change (around 0x5db940) adds neighbour rooms with
+    # bl 0x633100(G, room, client) -> svc #0x91: a room we already added is not added again, it is handed to the game and its monsters are woken;
+    # the same function updates the map status with bl 0x52daf0(data version, old, new) -> svc #0x92: records the client and, before an act change,
+    # removes our rooms the original way; the two bl 0x52daf0 when a client leaves the game -> svc #0x93: the client is taken off our rooms' lists
+    # (no packets), so no stale pointer is left once it is freed. The host forwards all four calls unchanged
+    (0x5dbaa0, '985d0194', '211200d4', '客户端换房间加相邻房间调用点 bl 0x633100 → svc #0x91：宿主原样代调；我们已加过的远处房间改为交给游戏、叫醒怪（hle.h SVC_HOST_WIDE_ADD）', '仅宿主'),
+    (0x5db9d4, '4748fd97', '411200d4', '客户端换房间改地图状态调用点 bl 0x52daf0 → svc #0x92：宿主原样代调；记下客户端，换幕前撤掉远处房间（hle.h SVC_HOST_WIDE_ROOM）', '仅宿主'),
+    (0x5db044, 'ab4afd97', '611200d4', '客户端离局改地图状态调用点 bl 0x52daf0 → svc #0x93：宿主原样代调；先从远处房间表里摘掉客户端（hle.h SVC_HOST_WIDE_LEAVE）', '仅宿主'),
+    (0x5db0a4, '934afd97', '611200d4', '同上，人物没有房间时的那一处 bl 0x52daf0 → svc #0x93（hle.h SVC_HOST_WIDE_LEAVE）', '仅宿主'),
     (0x11f0914, '77100094', '811000d4', '段读取 0x11f07d0 逐块解码 bl 0x11f4af0(ctx, 块, 长度) → svc #0x84：同上（hle.h SVC_HOST_GRANNY_B）', '仅宿主'),
 ]}
 # ---- 已登记观测门：{NSO 构建号: [(偏移, 编号, 原指令字, 理由)]}。编号与宿主 hle.h 的 OBS_* 一致；
