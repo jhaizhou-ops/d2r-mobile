@@ -297,6 +297,10 @@ uint64_t svc_host_call(int num, uint64_t *regs) {
     case SVC_HOST_MERC_SLOT_CL: { void svc_merc_slot_cl(uint64_t *); svc_merc_slot_cl(regs); return 1; }
     case SVC_HOST_CAM_AHEAD: { void svc_cam_ahead(uint64_t *); svc_cam_ahead(regs); return 1; }
     case SVC_HOST_LEGEND_APPEND: { void svc_legend_append(uint64_t *); svc_legend_append(regs); return 1; }
+    case SVC_HOST_WIDE_ADD: { void svc_wide_add(uint64_t *); svc_wide_add(regs); return 1; }
+    case SVC_HOST_WIDE_ROOM: { void svc_wide_room(uint64_t *); svc_wide_room(regs); return 1; }
+    case SVC_HOST_WIDE_LEAVE: { void svc_wide_leave(uint64_t *); svc_wide_leave(regs); return 1; }
+    case SVC_HOST_WIDE_UPDATE: { void svc_wide_update(uint64_t *); svc_wide_update(regs); return 1; }
     }
     return 0;
 }
