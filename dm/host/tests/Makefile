@@ -185,6 +185,28 @@ $(B)/t_condvar_old: t_condvar.c t_condvar_stub.c ../hle_thread.c ../dm.h | $(B)
 
 $(B)/t_fs_case: t_fs_case.c ../hle_fs.c ../hle.h ../dm.h ../dm_i18n.c | $(B)
 	clang -O1 -Wno-unused-function -I.. -o $@ t_fs_case.c ../dm_i18n.c
+# 手机上读 .nsp（dump_reader.c，#310）的单测：make -C dm/host/tests dump-reader（不在 run 里：造假包要 Python 包 cryptography，
+# DUMP_FIXTURE_PY 指向装了它的 Python）；用玩家自己的文件核真包：make -C dm/host/tests dump-reader-real DM_REAL_DUMP_DIR=<放着本体 / 更新 .nsp 与 prod.keys 的目录>
+# Unit test for reading .nsp files on the phone (dump_reader.c, #310): make -C dm/host/tests dump-reader (not part of run: making the fake packages
+# needs the Python package cryptography, and DUMP_FIXTURE_PY points at a Python that has it); to check real packages with the player's own files:
+# make -C dm/host/tests dump-reader-real DM_REAL_DUMP_DIR=<folder with the base / update .nsp and prod.keys>
+DUMP_FIXTURE_PY ?= python3
+DUMP_READER_SRC = ../dump_reader.c ../rd_crypto.c ../rd_crypto_arm.c
+DUMP_READER_DEP = t_dump_reader.c $(DUMP_READER_SRC) ../dump_reader.h ../rd_crypto.h ../romfs_validate.h
+$(B)/dump_fixture/contract.tsv: ../../tools/mk_dump_fixture.py ../../tools/dump_fixture_vectors.tsv | $(B)
+	$(DUMP_FIXTURE_PY) ../../tools/mk_dump_fixture.py --out $(B)/dump_fixture
+$(B)/t_dump_reader: $(DUMP_READER_DEP) | $(B)
+	$(CC) -std=c11 -O1 -Wall -Wextra -Werror -o $@ t_dump_reader.c $(DUMP_READER_SRC) -lpthread
+$(B)/t_dump_reader_san: $(DUMP_READER_DEP) | $(B)
+	$(CC) -std=c11 -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -o $@ t_dump_reader.c $(DUMP_READER_SRC) -lpthread
+.PHONY: dump-reader dump-reader-real
+dump-reader: $(B)/t_dump_reader $(B)/t_dump_reader_san $(B)/dump_fixture/contract.tsv
+	DM_DUMP_FIXTURE="$(abspath $(B)/dump_fixture)" $(B)/t_dump_reader
+	DM_DUMP_FIXTURE="$(abspath $(B)/dump_fixture)" ASAN_OPTIONS=detect_leaks=1 $(B)/t_dump_reader_san
+dump-reader-real: $(B)/t_dump_reader
+	@test -n "$(DM_REAL_DUMP_DIR)" || { echo "DM_REAL_DUMP_DIR not set"; exit 2; }
+	DM_REAL_DUMP_DIR="$(DM_REAL_DUMP_DIR)" DM_REAL_OUT="$(abspath $(B)/real_dump)" $(B)/t_dump_reader
+
 $(B)/t_romfs_validate: t_romfs_validate.c ../romfs_validate.c ../romfs_validate.h ../dm_i18n.c ../dm_i18n_tab.h | $(B)
 	clang -O1 -Wno-unused-function -I.. -o $@ t_romfs_validate.c ../romfs_validate.c ../dm_i18n.c
 
