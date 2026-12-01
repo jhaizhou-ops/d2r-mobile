@@ -75,6 +75,7 @@ dmCustomPotPick	腰带有空位时自动拾取能放进去的药水	Auto-pick po
 dmCustomDropHaptic	高价值物品掉落时震动	Vibrate on valuable drops	Vibrar con botín valioso		Vibrar em itens valiosos	Вибрация на ценных дропах	고가치 드롭 시 진동	自定义页开关
 dmCustomGemPick	符文与宝石自动拾取（直接进高级仓库）	Auto-stash runes & gems	Runas y gemas al alijo	Runas y gemas al Arcón	Guardar runas e gemas automaticamente no baú	Руны и камни в хранилище	룬·보석 자동 창고 보관	自定义页开关
 dmCustomStoreBtn	背包「存放」按钮	Inventory Deposit button	Botón Depositar en inventario		Botão Depositar no inventário	Кнопка «Внести» в инвентаре	가방 '보관' 버튼	自定义页开关
+dmCustomBossPct	敌人血条百分比	Enemy health percentage	Porcentaje de vida enemiga		Porcentagem de vida do inimigo	Процент здоровья врага	적 체력 퍼센트	自定义页开关（dm_cursor.c ui_boss_pct_pump，#237）
 dmCustomEcoFps	省电模式（30 帧）	Power saver (30 fps)	Modo ahorro (30 fps)		Economia de energia (30 fps)	Экономия (30 fps)	절전 모드 (30 fps)	自定义页开关
 dmCustomQ3dSmooth	流畅优先	Smoothness first	Fluidez primero		Priorizar fluidez	Плавность важнее	부드러움 우선	自定义页「3D 画质」单选的第一项（缺省；dm_custom.c 键 q3d=0）
 dmCustomQ3dSmoothHint	掉帧时自动降低 3D 画面清晰度	Lowers 3D resolution when frames drop	Baja la resolución 3D si caen los fotogramas		Reduz a resolução 3D quando os quadros caem	Снижает 3D-разрешение при просадке FPS	프레임 하락 시 3D 해상도 자동 낮춤	流畅优先下面的说明小字

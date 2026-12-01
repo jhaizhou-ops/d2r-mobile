@@ -2506,8 +2506,13 @@ static void ui_boss_pct_pump(module_t *m, uint64_t root) {
     uint64_t hp = ui_find(panel, "Health", 1), tx = hp ? ui_find(hp, "TouchBossPct", 1) : 0;
     if (!tx || *(uint64_t *)hp != (uint64_t)m->base + 0x2089650 || *(uint64_t *)tx != (uint64_t)m->base + 0x20ba4c8) return;
     float v = *(float *)(hp + 0x154); if (!(v >= 0 && v <= 1)) return;
-    char t[8]; int n = snprintf(t, sizeof t, "%d%%", (int)lroundf(v * 100));
-    if (*(uint64_t *)(tx + 0x90) == (uint64_t)n && !memcmp(*(const char **)(tx + 0x88), t, (size_t)n)) return;   // 字没变不写（同 dm_update.c set_text） | Do not write if the text is unchanged (same as dm_update.c set_text)
+    // 自定义页「敌人血条百分比」关掉（boss_pct=0，#237）时写成空字，同原版那里没有字
+    // With "Enemy health percentage" off on the Custom page (boss_pct=0, #237) the text becomes empty, as the original shows nothing there
+    char t[8] = ""; int n = 0;
+    if (dm_custom_get("boss_pct")) n = snprintf(t, sizeof t, "%d%%", (int)lroundf(v * 100));
+    // 字没变不写（同 dm_update.c set_text）；已经是空字时不读它的指针
+    // Do not write if the text is unchanged (same as dm_update.c set_text); an empty text's pointer is not read
+    if (*(uint64_t *)(tx + 0x90) == (uint64_t)n && (!n || !memcmp(*(const char **)(tx + 0x88), t, (size_t)n))) return;
     ((void *(*)(uint64_t, const char *, uint64_t))(m->base + 0x136e5c))(tx + 0x88, t, (uint64_t)n); ((void (*)(uint64_t))(m->base + 0xadc434))(tx);
 }
 // 来自 hubeiqiao 的 （公开仓库 诊断）
