@@ -14,6 +14,8 @@
 // lootfilter.json 不碰：实测原版只在启动时读它一次，进局时用的是内存里那份「角色 → 配置」，改文件不管用；进局时原版按它把名字设回去，下一次巡检再改过来。
 // 身上装着弓 / 弩（含副手那套）时箭矢弩矢不藏，局中换上 / 卸下弓半秒内跟着变。
 // 开关：「自定义」设置 loot_filter（缺省开 = 按难度自动；关 = 全显示）。测试强制：DM_LOOTFILTER=off / lite / heavy。
+// 玩家自己的规则（#262）：暂停菜单放回了原版「战利品过滤器」入口，玩家在原版编辑界面里建、选自己的规则（存成 Settings/<名字>.fltr，原版自己管）。
+// 当前配置名既不是空的、也不是我们那四份时，上面的自动切换和开关都不碰它；选回「不过滤」，自动切换恢复。我们那四份照旧每次启动重写，要改先复制成自己的。
 // Loot filter (uses the game's built-in loot filter rather than building our own): the tier is picked by difficulty: nothing hidden on Normal, "lite" on Nightmare, "heavy" on Hell (Greater Rifts only open on Hell).
 // The game's mechanism (fully present in the Switch main executable; only its pause-menu entry is hidden by our layout):
 //   · Rule files <save>/Settings/<profile name>.fltr are all loaded at startup; the Profiles section of <save>/Settings/lootfilter.json records "character name → profile name",
@@ -30,6 +32,10 @@
 // lootfilter.json is not touched: measured, the game reads it only once at startup and on entering a game uses the in-memory "character → profile" map, so editing the file does nothing; on entry the game sets the name back from that map, and the next poll changes it again.
 // With a bow / crossbow equipped (including the off-hand set) arrows and bolts are not hidden; equipping / removing a bow mid-game is followed within half a second.
 // Switch: "Custom" setting loot_filter (default on = automatic by difficulty; off = show everything). Test override: DM_LOOTFILTER=off / lite / heavy.
+// Players' own rules (#262): the pause menu has the game's own Loot Filter entry again, and players create and pick their own rules in the game's editor
+// (saved as Settings/<name>.fltr, managed by the game itself). While the current profile name is neither empty nor one of our four, neither the automatic
+// switching above nor the switch touches it; picking no filter brings automatic switching back. Our four are still rewritten on every launch, so copy one
+// under your own name before editing it.
 #include "dm.h"
 #include "dm_custom.h"
 #include <dirent.h>
@@ -81,6 +87,12 @@ static const char *want(int bow, int *why_diff) {   // 现在该用哪一份；"
 }
 // 主线程每帧调（dm_potpick.c 的每帧入口带过来；pl = 客户端玩家，不在局内为 0）：每 30 帧核一次当前配置名
 // Called every frame on the main thread (via the per-frame entry in dm_potpick.c; pl = client player, 0 when not in a game): checks the current profile name every 30 frames
+// 当前配置名是不是我们写的四份之一 | whether the current profile name is one of our four
+static int ours(const char *cur, uint64_t len) {
+    static const char *const k[] = { "DmLite", "DmLiteBow", "DmHeavy", "DmHeavyBow" };
+    for (unsigned i = 0; i < sizeof k / sizeof *k; i++) if (len == strlen(k[i]) && !memcmp(cur, k[i], len)) return 1;
+    return 0;
+}
 uint64_t dm_guest_frame(void);
 void dm_lootfilter_pump(uint8_t *b, uint64_t pl) {
     static uint64_t next; uint64_t fr = dm_guest_frame(); if (!pl || fr < next) return; next = fr + 30;
@@ -93,6 +105,13 @@ void dm_lootfilter_pump(uint8_t *b, uint64_t pl) {
     int diff = -1; const char *w = want(bow, &diff); size_t wl = strlen(w);
     char *cur = (char *)(uintptr_t)*(uint64_t *)(F + 0x20); uint64_t len = *(uint64_t *)(F + 0x28), cap = *(uint64_t *)(F + 0x30) & 0x7fffffffffffffffull;
     if (!cur || (len == wl && !memcmp(cur, w, wl))) return;
+    // 玩家在原版编辑器里选了自己的规则（暂停菜单「战利品过滤器」，#262）：名字不是空、也不是我们那四份之一，就不再动它；选回「不过滤」，自动切换恢复
+    // The player picked their own rules in the game's editor (pause menu "Loot Filter", #262): when the name is neither empty nor one of our four, leave it
+    // alone; picking no filter again brings automatic switching back
+    if (len && !ours(cur, len)) {
+        static char said[24]; char nm[24]; size_t nl = len < sizeof nm - 1 ? (size_t)len : sizeof nm - 1; memcpy(nm, cur, nl); nm[nl] = 0;
+        if (strcmp(said, nm)) { strcpy(said, nm); LOG("掉落过滤：玩家自己选了规则「%s」，不再按难度切换", nm); }
+        return; }
     if (wl > cap || len > cap) { static int n; if (n++ < 3) LOG("【红】掉落过滤：当前配置名的缓冲放不下（容量 %llu、现长 %llu），没改", (unsigned long long)cap, (unsigned long long)len); return; }
     char old[24]; size_t ol = len < sizeof old - 1 ? (size_t)len : sizeof old - 1; memcpy(old, cur, ol); old[ol] = 0;
     memcpy(cur, w, wl); cur[wl] = 0; *(uint64_t *)(F + 0x28) = wl;
