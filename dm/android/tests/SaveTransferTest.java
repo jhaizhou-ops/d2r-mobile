@@ -292,6 +292,39 @@ public final class SaveTransferTest {
           File in = new File(game, "save-import"); character(in, "Ann", "a"); stash(in, "other stash"); write(new File(in, "sw_elysium.txt"), "Ann\n");
           List<SaveTransfer.Result> r = SaveTransfer.run(game, save, "20261113-120000");
           check(r.size() == 1 && r.get(0).kind == SaveTransfer.FAILED && !new File(save, "sw_elysium.txt").exists(), "elysium: a list created by the failed import is removed again"); }
+        // 文件夹改名被拒（#281：三星 Android 17 的 Download 里）：导出照样到位、不留 .part；save-import 照样变成 .done / .rejected（拷过去、原处删掉）；
+        // 拷也拷不进去时报错，错误里带改名被拒的原因，目标不留半份、原处不动
+        // Folder renames refused (#281: in Download on a Samsung with Android 17): the export still ends up in place with no .part left; save-import still
+        // becomes .done / .rejected (copied over, the original deleted); when the copy fails too, the error names why the rename was refused, no half
+        // target is left and the original is untouched
+        SaveTransfer.refuseRenameForTest = true;
+        try {
+            { File d = fresh(base, "refused-export"), game = new File(d, "D2R Mobile"), save = new File(d, "files/save");
+              character(save, "yyc", "v1"); stash(save, "stash"); write(new File(game, "export"), "");
+              List<SaveTransfer.Result> r = SaveTransfer.run(game, save, "20261202-170612");
+              File out = new File(game, "save-export/20261202-170612");
+              check(r.size() == 1 && r.get(0).kind == SaveTransfer.EXPORTED && r.get(0).path.equals("save-export/20261202-170612"), "refused rename: export still reported as exported");
+              check(read(new File(out, "yyc/yyc.d2s")).equals("v1") && read(new File(out, "ModernSharedStashSoftCoreV2/ModernSharedStashSoftCoreV2.d2i")).equals("stash"), "refused rename: export copied into place");
+              check(!new File(out.getPath() + ".part").exists() && !new File(game, "export").exists() && read(new File(save, "yyc/yyc.d2s")).equals("v1"), "refused rename: no part left, marker gone, saves untouched"); }
+            { File d = fresh(base, "refused-import"), game = new File(d, "D2R Mobile"), save = new File(d, "files/save"); character(save, "yyc", "v");
+              File in = new File(game, "save-import"); character(in, "Ann", "a");
+              List<SaveTransfer.Result> r = SaveTransfer.run(game, save, "20261202-170612");
+              check(r.size() == 1 && r.get(0).kind == SaveTransfer.IMPORTED && "Ann".equals(r.get(0).path) && read(new File(save, "Ann/Ann.d2s")).equals("a"), "refused rename: import still adds");
+              check(!in.exists() && read(new File(game, "save-import.done-20261202-170612/Ann/Ann.d2s")).equals("a"), "refused rename: save-import still becomes .done"); }
+            { File d = fresh(base, "refused-reject"), game = new File(d, "D2R Mobile"), save = new File(d, "files/save"); character(save, "yyc", "keep");
+              write(new File(game, "save-import/readme.txt"), "x");
+              List<SaveTransfer.Result> r = SaveTransfer.run(game, save, "20261202-170612");
+              check(r.size() == 1 && r.get(0).kind == SaveTransfer.IMPORT_REJECTED && r.get(0).path.equals("save-import.rejected-20261202-170612"), "refused rename: rejected result");
+              check(!new File(game, "save-import").exists() && new File(game, "save-import.rejected-20261202-170612/readme.txt").isFile(), "refused rename: save-import still becomes .rejected"); }
+            { File d = fresh(base, "refused-copy"), from = new File(d, "from"), ro = new File(d, "ro"); write(new File(from, "a/b.txt"), "b"); ro.mkdirs();
+              if (ro.setWritable(false, false) && !ro.canWrite()) {
+                  File to = new File(ro, "to"); String msg = "";
+                  try { SaveTransfer.moveDir(from, to); } catch (IOException e) { msg = String.valueOf(e.getMessage()); }
+                  check(msg.contains("refused (test)") && msg.contains("copy:"), "refused rename and failed copy: the error names both (" + msg + ")");
+                  check(!to.exists() && read(new File(from, "a/b.txt")).equals("b"), "refused rename and failed copy: no half target, original untouched");
+                  ro.setWritable(true, false);
+              } else System.out.println("SaveTransferTest: running as root, the refused-copy case is skipped"); }
+        } finally { SaveTransfer.refuseRenameForTest = false; }
         System.out.println("SaveTransferTest OK, checks=" + checks);
     }
 }
