@@ -6,6 +6,8 @@ This is not a tech demo that "sort of runs". It is a mobile version polished for
 
 Platforms: iPhone / iPad (iOS 26 and later; iOS 18 – 25 with the older-API build) · Mac (Apple silicon, macOS 26 or later; macOS 15 – 25 with the older-API build) · Apple TV 4K (3rd generation, A15; community port, developer preview) · Android phones (ARM64, Android 12 or later, Vulkan 1.1; community port) · HarmonyOS phones (HarmonyOS NEXT; community port, unsigned shell from the Releases page that you re-sign yourself) · Game version: Switch release with Reign of the Warlock, 1.0.34.0 (corresponds to PC version 3.3.94012) · English / 中文 / Español / Русский / 한국어 · License: MIT · **Bring your own game files**
 
+Game version: full support for the latest Switch release **1.0.35.0** (PC version 3.4.95035, Season 16 content); **1.0.34.0** (PC 3.3.94012, Season 15) still works, and the tools tell the two apart from your game files. HarmonyOS supports 1.0.34.0 only for now.
+
 中文: [README.zh-CN.md](README.zh-CN.md) · Español: [README.es.md](README.es.md)
 
 <p align="center">
@@ -243,11 +245,11 @@ Minimum: **an A14 / M1 chip or later** — the graphics layer needs Metal 3, whi
 
 ## Getting started
 
-Whatever device you play on, you start with **the files of the game you bought**: the Switch release of Diablo II: Resurrected plus the Reign of the Warlock expansion, updated to 1.0.34.0 or 1.0.35.0 (the version the console shows; they correspond to PC versions 3.3.94012 and 3.3.95035; the directory names and tools in this repository use 3.3.94012 as a fixed name for either). This project is built for the version with that expansion; using it without the expansion is not supported and has not been verified. How to prepare them is in [docs/GAME_FILES.md](docs/GAME_FILES.md).
+Whatever device you play on, you start with **the files of the game you bought**: the Switch release of Diablo II: Resurrected plus the Reign of the Warlock expansion, updated to 1.0.34.0 or 1.0.35.0 (the version the console shows; they correspond to PC versions 3.3.94012 and 3.4.95035; the directory names and tools in this repository use 3.3.94012 as a fixed name for either). This project is built for the version with that expansion; using it without the expansion is not supported and has not been verified. How to prepare them is in [docs/GAME_FILES.md](docs/GAME_FILES.md).
 
 > This project provides only tools and an install shell that contains no game content. We do not distribute or endorse, and are not responsible for, any third party distributing game assets, game executables or install packages that contain game content. Please use only game files you legally own.
 
-This project is implemented on the Switch release 1.0.34.0 (which corresponds to PC version 3.3.94012) and also supports 1.0.35.0 (PC 3.3.95035): the tools recognise the version from the main program's build ID and translate every fixed address to the same place in 1.0.35.0 (`dm/tools/port_map.py`). Other versions are refused. Community users have reported adapting other versions on their own by following the structure of this repository, and running them successfully. The rule tables are grouped by game version (in `dm/tools/patch_nso.py`, keyed by the build ID of the main program); you are welcome to contribute the version you adapted.
+This project is implemented on the Switch release 1.0.34.0 (which corresponds to PC version 3.3.94012) and also supports 1.0.35.0 (PC 3.4.95035): the tools recognise the version from the main program's build ID and translate every fixed address to the same place in 1.0.35.0 (`dm/tools/port_map.py`). Other versions are refused. Community users have reported adapting other versions on their own by following the structure of this repository, and running them successfully. The rule tables are grouped by game version (in `dm/tools/patch_nso.py`, keyed by the build ID of the main program); you are welcome to contribute the version you adapted.
 
 **Check your device first** and find your section in the table below; the "Which devices are supported" table above tells you which build to use on Apple devices and whether you also need a Legacy Device Pack.
 
