@@ -292,6 +292,20 @@ public final class SaveTransferTest {
           File in = new File(game, "save-import"); character(in, "Ann", "a"); stash(in, "other stash"); write(new File(in, "sw_elysium.txt"), "Ann\n");
           List<SaveTransfer.Result> r = SaveTransfer.run(game, save, "20261113-120000");
           check(r.size() == 1 && r.get(0).kind == SaveTransfer.FAILED && !new File(save, "sw_elysium.txt").exists(), "elysium: a list created by the failed import is removed again"); }
+        // 文件夹名与存档名只差大小写（#281：zanna/ 里放着 Zanna.d2s）：按 .d2s 的写法放进来；名字只差大小写的其它文件也改成这个写法
+        // Folder and save names that differ only in case (#281: Zanna.d2s inside zanna/): placed under the .d2s spelling; other files whose
+        // names differ only in case take that spelling too
+        { File d = fresh(base, "case"), game = new File(d, "D2R Mobile"), save = new File(d, "files/save"); character(save, "yyc", "v");
+          File in = new File(game, "save-import");
+          write(new File(in, "zanna/Zanna.d2s"), "zanna save"); write(new File(in, "zanna/Zanna.key"), "zanna key"); write(new File(in, "zanna/zanna.ma0"), "zanna map");
+          List<SaveTransfer.Result> r = SaveTransfer.run(game, save, "20261203-190000");
+          check(r.size() == 1 && r.get(0).kind == SaveTransfer.IMPORTED && "Zanna".equals(r.get(0).path), "case: imported under the .d2s spelling");
+          check(read(new File(save, "Zanna/Zanna.d2s")).equals("zanna save") && read(new File(save, "Zanna/Zanna.key")).equals("zanna key"), "case: folder named after the .d2s");
+          check(read(new File(save, "Zanna/Zanna.ma0")).equals("zanna map") && !new File(save, "Zanna/zanna.ma0").exists(), "case: other files take the same spelling");
+          check(!new File(save, "zanna").exists(), "case: no lowercase folder");
+          write(new File(in, "ZANNA/Zanna.d2s"), "again");
+          r = SaveTransfer.run(game, save, "20261203-190001");
+          check(r.size() == 1 && r.get(0).kind == SaveTransfer.IMPORTED && r.get(0).path == null && "Zanna".equals(r.get(0).skipped) && read(new File(save, "Zanna/Zanna.d2s")).equals("zanna save"), "case: a second import of the same character is skipped by its .d2s name"); }
         System.out.println("SaveTransferTest OK, checks=" + checks);
     }
 }

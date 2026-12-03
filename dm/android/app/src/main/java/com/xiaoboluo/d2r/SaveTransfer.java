@@ -15,6 +15,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 // 存档导出 / 导入（#140、#174、#193）：存档在 App 的内部目录 files/save，没 root 拿不出来，卸载就没了。不加菜单，按 #140 的提法用游戏文件夹
@@ -152,14 +153,22 @@ final class SaveTransfer {
                         continue;
                     }
                     if (!c.isDirectory() || !(isCharacter(c) || isStash(c) || c.getName().equals("Settings"))) continue;
-                    File dst = new File(save, c.getName());
+                    // 角色文件夹按里面那份 .d2s 的名字（大小写照它）放进来。#281：玩家把 Zanna 的文件放在 zanna/ 下，Download 不分大小写，
+                    // 所以认得出来；拷进区分大小写的 files/save 后文件夹与文件名对不上，游戏读不进她。名字只差大小写的文件一并改成同一个写法。
+                    // A character folder is placed under the name of its .d2s file, with that file's capitalisation. #281: the player put Zanna's
+                    // files in zanna/; Download ignores case, so it was recognised, but in the case-sensitive files/save the folder and the file
+                    // names no longer matched and the game could not load her. Files whose names differ from it only in case are renamed to match.
+                    boolean character = isCharacter(c);
+                    String name = character ? characterName(c) : c.getName();
+                    File dst = new File(save, name);
                     if (dst.exists() && isStash(c)) { stashes.add(c); continue; }
-                    if (dst.exists()) { append(skipped, c.getName()); continue; }
-                    File tmp = new File(part, c.getName());
+                    if (dst.exists()) { append(skipped, name); continue; }
+                    File tmp = new File(part, name);
                     copyTree(c, tmp, buffer);
-                    if (!tmp.renameTo(dst)) throw new IOException("rename " + c.getName());
-                    placed.add(dst); append(added, c.getName());
-                    if (isCharacter(c)) characters.add(c.getName());
+                    if (character) matchCase(tmp, name);
+                    if (!tmp.renameTo(dst)) throw new IOException("rename " + name);
+                    placed.add(dst); append(added, name);
+                    if (character) characters.add(name);
                 }
             } finally { deleteTree(part); }
             elysium = elysium(root, save, characters);
@@ -311,7 +320,40 @@ final class SaveTransfer {
 
     private static void append(StringBuilder b, String name) { if (b.length() > 0) b.append(", "); b.append(name); }
 
-    private static boolean isCharacter(File dir) { return new File(dir, dir.getName() + ".d2s").isFile(); }
+    // 文件夹里名字是「<文件夹名>.d2s」的那份存档，不分大小写（Download 本来就不分，files/save 分）；没有就是 null
+    // The save in the folder named "<folder name>.d2s", ignoring case (Download ignores it anyway, files/save does not); null when there is none
+    private static File characterFile(File dir) {
+        File[] list = dir.listFiles();
+        if (list == null) return null;
+        String want = dir.getName() + ".d2s";
+        for (File f : list) if (f.isFile() && f.getName().equalsIgnoreCase(want)) return f;
+        return null;
+    }
+
+    private static boolean isCharacter(File dir) { return characterFile(dir) != null; }
+
+    // 角色名 = 那份 .d2s 的文件名去掉扩展名，大小写照它
+    // The character name = the .d2s file's name without the extension, with its capitalisation
+    private static String characterName(File dir) {
+        String n = characterFile(dir).getName();
+        return n.substring(0, n.length() - ".d2s".length());
+    }
+
+    // 名字只和角色名差大小写的文件（zanna.key 之类）改成角色名的写法；同名的正确写法已经有了就不动
+    // Files whose names differ from the character name only in case (zanna.key and so on) take the character name's spelling; left alone when
+    // a file with the right spelling is already there
+    private static void matchCase(File dir, String name) throws IOException {
+        File[] list = dir.listFiles();
+        if (list == null) return;
+        String prefix = name.toLowerCase(Locale.ROOT) + ".";
+        for (File f : list) {
+            String n = f.getName();
+            if (!n.toLowerCase(Locale.ROOT).startsWith(prefix) || n.startsWith(name + ".")) continue;
+            File to = new File(dir, name + n.substring(name.length()));
+            if (to.exists()) continue;
+            if (!f.renameTo(to)) throw new IOException("rename " + n);
+        }
+    }
 
     // 编年史仓库侧文件：<共享仓库名>.swvault，名字同 dm_vault.c vault_name（ModernSharedStash… / SharedStash…）
     // The Chronicle stash side file: <shared stash name>.swvault, named as in dm_vault.c vault_name (ModernSharedStash... / SharedStash...)
