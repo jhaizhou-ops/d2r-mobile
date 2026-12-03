@@ -851,7 +851,7 @@ static int ui_top_cover(module_t *m, uint64_t root, int x, int y) {
     for (int i = (int)n - 1; i >= 0 && top < 0; i--) { uint64_t p = *(uint64_t *)(ch + 8 * i); if (!p || !*(uint8_t *)(p + 0x50) || panel_skip((const char *)*(uint64_t *)(p + 8))) continue;
         uint64_t pfn = *(uint64_t *)(*(uint64_t *)p + 0x48);   // 盖住 = 面板自己有边界矩形且点在里面（根控件命中、屏幕角不命中：设置页内容面板），或有叶子控件被点中 | Covering = the panel has its own bounding rect and the point is inside (root widget hit, screen corner not hit: the settings page content panel), or a leaf widget is hit
         if (panel_clipped(p, SNAP_XY(x, y))) continue;
-        if ((((int (*)(uint64_t, uint64_t))pfn)(p, SNAP_XY(x, y)) & 1 && !(((int (*)(uint64_t, uint64_t))pfn)(p, SNAP_XY(3, 3)) & 1) && has_visible_leaf(p, 1)) || inside_walk(p, SNAP_XY(x, y), 1, base + 0x20c1328)) top = i; }
+        if ((((int (*)(uint64_t, uint64_t))pfn)(p, SNAP_XY(x, y)) & 1 && !(((int (*)(uint64_t, uint64_t))pfn)(p, SNAP_XY(3, 3)) & 1) && has_visible_leaf(p, 1)) || inside_walk(p, SNAP_XY(x, y), 1, base + DA(0x20c1328))) top = i; }
     return top;
 }
 // 滑块两端的箭头（每点走 1）：贴图只有 2.8 毫米、没有单独的命中区（由滑块自己按点击位置处理），就近吸附认不到它。

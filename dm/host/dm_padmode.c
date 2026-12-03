@@ -351,7 +351,7 @@ static uint64_t legend_obj(uint8_t *b, int *visible) {
     return 0;
 }
 static void legend_free(uint8_t *b, uint64_t *ent) {   // 条目里的串超过 15 字节时是原版分配器分配的：照原版调用点用完释放 | When the string in an entry exceeds 15 bytes it was allocated by the original allocator: free it after use as the original call sites do
-    if (!(ent[4] >> 63) && (*(volatile uint8_t *)(b + 0x3211700) & 1)) { uint64_t al = rd8((uint64_t)(uintptr_t)(b + 0x32116f8)); ((void (*)(uint64_t, uint64_t))rd8(rd8(al) + 0x28))(al, ent[2]); }
+    if (!(ent[4] >> 63) && (*(volatile uint8_t *)(b + DA(0x3211700)) & 1)) { uint64_t al = rd8((uint64_t)(uintptr_t)(b + DA(0x32116f8))); ((void (*)(uint64_t, uint64_t))rd8(rd8(al) + 0x28))(al, ent[2]); }
 }
 static uint64_t legend_find(uint8_t *b, uint64_t lg, int act) {   // 提示条里这个动作号的那一条（按原版同一套比法：建一个空字条目取它的键帽，再比）；没有返回 0 | The entry for this action id in the button legend (compared the same way the original does: build an entry with empty text to get its keycap, then compare); returns 0 if there is none
     uint64_t ent[8] = { 0 }; struct { const char *p; uint64_t n; } sv = { "", 0 }; g_lg_api.make(ent, act, 0, &sv); legend_free(b, ent);

@@ -36,6 +36,7 @@ run: \
 	$(B)/t_namegen \
 	$(B)/t_oe \
 	$(B)/t_padmap \
+	$(B)/t_port_1035 \
 	$(B)/t_rift_clock \
 	$(B)/t_rift_hud \
 	$(B)/t_rift_next \
@@ -87,6 +88,7 @@ run: \
 	$(B)/t_hid_receipt 2>/dev/null
 	$(B)/t_touch_mac
 	$(B)/t_oe 2>/dev/null
+	$(B)/t_port_1035
 	$(B)/t_fs 2>/dev/null
 	TMPDIR="$(abspath $(B))" $(B)/t_fs_case 2>/dev/null
 	DM_ROMFS="$(DM_ROOT)/data/switch/3.3.94012/Update/RomFS" $(B)/t_romfs_validate
@@ -239,3 +241,6 @@ $(B)/t_vault_icons: t_vault_icons.c ../dm_vault_ui.c ../dm_vault_tab.h $(wildcar
 # On a fresh checkout, reuse the host generator with the player's local game files; generated output stays untracked.
 ../dm_vault_tab.h: ../../ios/tools/gen_vault_table.py
 	$(MAKE) -C .. dm_vault_tab.h DM_ROOT="$(DM_ROOT)" ROMFS="$(ROMFS)"
+
+$(B)/t_port_1035: t_port_1035.c ../dm_port.c ../dm_port.h ../dm_port_1035.h | $(B)
+	clang -O1 -Wall -Wextra -Werror -I.. -o $@ t_port_1035.c ../dm_port.c
