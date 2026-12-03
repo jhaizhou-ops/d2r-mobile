@@ -27,6 +27,7 @@
 //   (2) server stutter does not cause bursts -- the server tick and the client frame run on the same thread; a 1.5 second stall at tick entry stops the whole frame with it (max frame time 1506 ms), so the client cannot send the next packet.
 //   The original game's two belt slot search rules agree for red / blue / purple: the client check passes 1 (empty columns allowed), the server item pickup passes 0 (empty columns require the autobelt bit in the item table), and autobelt is 1 for all three kinds.
 #include "hle.h"
+#include "dm_port.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,7 +50,7 @@ uint32_t dm_cur_tick(void);
 // Which bottle to pick up first when several are within reach at the same moment: large purple > small purple > higher-grade red / blue > lower-grade; within the same grade, whichever comes first in the item chain.
 // This only decides the order; whether it can go into the belt is still the original game's check; no empty column is reserved for purple potions (the rule that empty columns fail red blue blue and purple is used only when a color is missing is unchanged)
 static int pot_rank(uint8_t *b, uint64_t it) {
-    uint32_t c = ((uint32_t (*)(uint64_t))(b + 0x570260))(it); const char *k = (const char *)&c;
+    uint32_t c = ((uint32_t (*)(uint64_t))(b + DA(0x570260)))(it); const char *k = (const char *)&c;
     if (k[0] == 'r' && k[1] == 'v') return k[2] == 'l' ? 20 : 19;
     return (k[0] == 'h' || k[0] == 'm') && k[1] == 'p' && k[2] >= '1' && k[2] <= '5' ? k[2] - '0' : 1;
 }
@@ -57,16 +58,16 @@ static void pick_send(uint8_t *b, uint64_t it, uint32_t id, int x, int y, int px
     int slot = 0; for (int i = 0; i < 8; i++) { if (g_tried[i] == id) { slot = i; break; } if (g_tried_fr[i] < g_tried_fr[slot]) slot = i; }
     g_tried[slot] = id; g_tried_fr[slot] = (uint32_t)fr; auto_note(id, fr);
     uint8_t pk[17] = { 0x16 }; uint32_t one = 1; memcpy(pk + 1, &id, 4); memcpy(pk + 5, &x, 4); memcpy(pk + 9, &y, 4); memcpy(pk + 13, &one, 4);
-    ((void (*)(const uint8_t *, int))(b + 0x2ceab0))(pk, 17);
-    uint32_t c = ((uint32_t (*)(uint64_t))(b + 0x570260))(it);
+    ((void (*)(const uint8_t *, int))(b + DA(0x2ceab0)))(pk, 17);
+    uint32_t c = ((uint32_t (*)(uint64_t))(b + DA(0x570260)))(it);
     LOG("药水自动拾取：物品 id %u（%.3s）类号 %u 在 %d,%d（玩家 %d,%d）→ 发捡起包（帧 %llu 拍 %u）", id, (const char *)&c, *(uint32_t *)(it + 4), x, y, px, py, (unsigned long long)fr, dm_cur_tick());
 }
 
 void dm_potpick_step(uint8_t *b) {
     // 掉落过滤（dm_lootfilter.c）借这个每帧入口：按难度切当前配置；测试读数（缺省不做事）
     // The loot filter (dm_lootfilter.c) borrows this per-frame entry: switches the current profile by difficulty; test readout (does nothing by default)
-    if (b) { void dm_lootfilter_pump(uint8_t *, uint64_t); void dm_lootfilter_test_dump(uint8_t *); dm_lootfilter_pump(b, ((uint64_t (*)(uint32_t))(b + 0x45f9d0))(*(uint32_t *)(b + 0x2d20e4c))); dm_lootfilter_test_dump(b); }
-    if (b) { void dm_autobuff_pump(uint8_t *, uint64_t); void dm_autobuff_test_drop(uint64_t); uint64_t pl = ((uint64_t (*)(uint32_t))(b + 0x45f9d0))(*(uint32_t *)(b + 0x2d20e4c)); dm_autobuff_test_drop(pl); dm_autobuff_pump(b, pl); }   // 增益技能自动补（dm_autobuff.c）也借这个每帧入口 | buff auto-recast (dm_autobuff.c) also borrows this per-frame entry
+    if (b) { void dm_lootfilter_pump(uint8_t *, uint64_t); void dm_lootfilter_test_dump(uint8_t *); dm_lootfilter_pump(b, ((uint64_t (*)(uint32_t))(b + DA(0x45f9d0)))(*(uint32_t *)(b + DA(0x2d20e4c)))); dm_lootfilter_test_dump(b); }
+    if (b) { void dm_autobuff_pump(uint8_t *, uint64_t); void dm_autobuff_test_drop(uint64_t); uint64_t pl = ((uint64_t (*)(uint32_t))(b + DA(0x45f9d0)))(*(uint32_t *)(b + DA(0x2d20e4c))); dm_autobuff_test_drop(pl); dm_autobuff_pump(b, pl); }   // 增益技能自动补（dm_autobuff.c）也借这个每帧入口 | buff auto-recast (dm_autobuff.c) also borrows this per-frame entry
     static int env = -2; if (env == -2) { const char *e = getenv("DM_POT_PICK"); env = e ? e[0] != '0' : -1; }   // 测试强制：DM_POT_PICK=0 关 / 其余开，优先于自定义页 | Test override: DM_POT_PICK=0 off / anything else on; takes priority over the customization page
     if (!b || !(env >= 0 ? env : dm_custom_get("pot_pick"))) return;
     static uint64_t next; uint64_t fr = dm_guest_frame(); if (fr < next) return;
@@ -76,18 +77,18 @@ void dm_potpick_step(uint8_t *b) {
     // -- which directly stages "the client's judgment is stale so it fires in a burst", to see whether the server's packet receive point blocks it
     static long t_from = -1; static int t_burst; if (t_from < 0) { const char *e = getenv("DM_TEST_POTPICK_FROM"); t_from = e ? atol(e) : 0; t_burst = getenv("DM_TEST_POTPICK_BURST") != NULL; }
     if (fr < (uint64_t)t_from) return;
-    uint64_t pl = ((uint64_t (*)(uint32_t))(b + 0x45f9d0))(*(uint32_t *)(b + 0x2d20e4c)); if (!pl) return;
+    uint64_t pl = ((uint64_t (*)(uint32_t))(b + DA(0x45f9d0)))(*(uint32_t *)(b + DA(0x2d20e4c))); if (!pl) return;
     uint32_t pm = *(uint32_t *)(pl + 0xc); if (pm == 0 || pm == 17) return;   // 死亡中 / 已死 | Dying / dead
     uint64_t inv = *(uint64_t *)(pl + 0x90); if (!inv || *(uint32_t *)inv != 0x01020304 || *(uint64_t *)(inv + 0x40)) return;   // 手上有东西 | Something is held in hand
     uint64_t pp = *(uint64_t *)(pl + 0x38); if (!pp) return; int px = *(uint16_t *)(pp + 2), py = *(uint16_t *)(pp + 6);
     uint64_t best = 0; uint32_t bid = 0; int brank = 0, bx = 0, by = 0;
-    for (int k = 0; k < 128; k++) for (uint64_t it = *(uint64_t *)(b + 0x2d603a0 + 4 * 0x400 + k * 8); it; it = *(uint64_t *)(it + 0x158)) {
+    for (int k = 0; k < 128; k++) for (uint64_t it = *(uint64_t *)(b + DA(0x2d603a0) + 4 * 0x400 + k * 8); it; it = *(uint64_t *)(it + 0x158)) {
         if (*(uint32_t *)(it + 0xc) != 3) continue;   // 地上 | On the ground
         uint64_t ip = *(uint64_t *)(it + 0x38); if (!ip) continue; int x = *(int32_t *)(ip + 0x10), y = *(int32_t *)(ip + 0x14);
         if (abs(x - px) > PICK_R || abs(y - py) > PICK_R) continue;
         { int dm_lootfilter_hidden(uint8_t *, uint64_t); if (dm_lootfilter_hidden(b, it)) continue; }   // 被原版掉落过滤藏着的（屏上没名字）不自动捡 | items hidden by the game's loot filter (no name on screen) are not auto-picked
-        int (*is)(uint64_t, int) = (int (*)(uint64_t, int))(b + 0x574bc0);
-        if (!(is(it, 77) || is(it, 78)) || !(((int (*)(uint64_t))(b + 0x3c1b28))(it) & 1)) continue;   // 回复 hpot 77（恢复药 rpot 的父类型也是它）/ 法力 mpot 78 | Healing hpot 77 (also the parent type of the rejuvenation potion rpot) / mana mpot 78
+        int (*is)(uint64_t, int) = (int (*)(uint64_t, int))(b + DA(0x574bc0));
+        if (!(is(it, 77) || is(it, 78)) || !(((int (*)(uint64_t))(b + DA(0x3c1b28)))(it) & 1)) continue;   // 回复 hpot 77（恢复药 rpot 的父类型也是它）/ 法力 mpot 78 | Healing hpot 77 (also the parent type of the rejuvenation potion rpot) / mana mpot 78
         uint32_t id = *(uint32_t *)(it + 8); int seen = 0;
         for (int i = 0; i < 8; i++) if (g_tried[i] == id && fr - g_tried_fr[i] < 120) seen = 1;
         if (seen) continue;

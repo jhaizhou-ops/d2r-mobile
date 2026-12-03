@@ -24,6 +24,7 @@
 //   Get localized string main+0x7f5630(&{key, length}) (the game picks between the normal / legacy translation sets by setting). Client send packet main+0x2ceab0(packet, length).
 //   Socket packets follow the client packets of a real socketing run (fm_ipadfull_k): 0x19 [item id][u32 x][u32 y][u32 page] (17 bytes, pick up to the cursor) → 0x28 [rune id][base id][u32 equipment slot 0][u32 page][u16 x][u16 y] (21 bytes, socket it).
 #include "hle.h"
+#include "dm_port.h"
 #include "dm_rwlv_core.h"
 #include "dm_i18n.h"
 #include "dm_actions.h"
@@ -47,16 +48,16 @@ enum { PG_INV = 0, PG_CUBE = 3, PG_STASH = 4 };
 #define PAGE(d) (*(uint8_t *)((d) + 0x55))
 
 static uint8_t *rb(void) { static uint8_t *b; if (!b) for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) b = (uint8_t *)g_mod[i].base; return b; }
-static uint64_t unit_item(uint8_t *b, uint32_t id) { return ((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + 0x45f5f0))((uint64_t)(uintptr_t)(b + 0x2d603a0 + 4 * 0x400), id & 0x7f, id, 4); }
-static uint64_t player(uint8_t *b) { return ((uint64_t (*)(uint32_t))(b + 0x45f9d0))(*(uint32_t *)(b + 0x2d20e4c)); }
-static uint64_t tables(uint8_t *b, uint64_t it) { uint8_t v = *(uint8_t *)(it + 0x1bd); return v >= 1 && v <= 3 ? *(uint64_t *)(b + 0x2d64a18 + v * 16) : 0; }
+static uint64_t unit_item(uint8_t *b, uint32_t id) { return ((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + DA(0x45f5f0)))((uint64_t)(uintptr_t)(b + DA(0x2d603a0) + 4 * 0x400), id & 0x7f, id, 4); }
+static uint64_t player(uint8_t *b) { return ((uint64_t (*)(uint32_t))(b + DA(0x45f9d0)))(*(uint32_t *)(b + DA(0x2d20e4c))); }
+static uint64_t tables(uint8_t *b, uint64_t it) { uint8_t v = *(uint8_t *)(it + 0x1bd); return v >= 1 && v <= 3 ? *(uint64_t *)(b + DA(0x2d64a18) + v * 16) : 0; }
 static int sockets(uint8_t *b, uint64_t it) {   // 孔数 = 属性 194。测试开关 DM_TEST_RW_SOCKETS=<n>：一律当 n 孔（只为看清单排版，白装孔数随机；带这个开关别点一键合成） | Socket count = stat 194. Test switch DM_TEST_RW_SOCKETS=<n>: always treat as n sockets (only for viewing the list layout, since white items get random socket counts; do not tap one-tap crafting with this switch on)
     static int fake = -1; if (fake < 0) { const char *e = getenv("DM_TEST_RW_SOCKETS"); fake = e ? atoi(e) : 0; }
-    return fake > 0 ? fake : ((int (*)(uint64_t, int, int))(b + 0x5b9290))(it, 0xc2, 0); }
+    return fake > 0 ? fake : ((int (*)(uint64_t, int, int))(b + DA(0x5b9290)))(it, 0xc2, 0); }
 static int filled(uint64_t it) { uint64_t c = *(uint64_t *)(it + 0x90); return c && *(uint64_t *)(c + 0x10); }
 static int nfilled(uint64_t it) { uint64_t c = *(uint64_t *)(it + 0x90); int n = 0; for (uint64_t s = c ? *(uint64_t *)(c + 0x10) : 0; s && n < 8; n++) { uint64_t d = *(uint64_t *)(s + 0x10); s = d ? *(uint64_t *)(d + 0xb0) : 0; } return n; }
-static int is_type(uint8_t *b, uint64_t it, int t) { return ((int (*)(uint64_t, int))(b + 0x574bc0))(it, t); }
-static const char *loc_str(uint8_t *b, const char *key) { struct { const char *p; uint64_t n; } k = { key, strlen(key) }; const char *s = ((const char *(*)(void *))(b + 0x7f5630))(&k); return s && *s ? s : key; }
+static int is_type(uint8_t *b, uint64_t it, int t) { return ((int (*)(uint64_t, int))(b + DA(0x574bc0)))(it, t); }
+static const char *loc_str(uint8_t *b, const char *key) { struct { const char *p; uint64_t n; } k = { key, strlen(key) }; const char *s = ((const char *(*)(void *))(b + DA(0x7f5630)))(&k); return s && *s ? s : key; }
 // 本地化串的文字框版：物品注释把带颜色码、带点评行的注释版写进了原版字符串键（名字前几行是点评，游戏倒着画），普通文字框不认颜色码。
 // 改写规则只有一份：文字框对照表（dm_textbox_core.c，门 14 在文字框写字入口按表改写，注释关着时没有表、串里也没有码）。
 // 这里同一张表先换好再用（清单名字也要进日志）；不在表里的原样用
@@ -70,7 +71,7 @@ static void loc_tb(uint8_t *b, const char *key, char *out, size_t n) {
     { const char *u = dm_untag(out); if (u != out) memmove(out, u, strlen(u) + 1); }   // 串首的语法性别标记（西语）去掉 | Strip the grammatical gender marker at the start of the string (Spanish)
 }
 #define CC "\xee\x81\xbe"   // 颜色码前缀（游戏串里的 ÿc），后接颜色号：0 白 1 红 4 金 5 灰 | Color code prefix (ÿc in game strings), followed by the color number: 0 white 1 red 4 gold 5 gray
-static void send_pkt(uint8_t *b, const uint8_t *p, int n) { ((void (*)(const uint8_t *, int))(b + 0x2ceab0))(p, n); }
+static void send_pkt(uint8_t *b, const uint8_t *p, int n) { ((void (*)(const uint8_t *, int))(b + DA(0x2ceab0)))(p, n); }
 static int grid_xy(uint64_t it, int *x, int *y) { uint64_t pp = *(uint64_t *)(it + 0x38); if (!pp) return 0; *x = *(int32_t *)(pp + 0x10); *y = *(int32_t *)(pp + 0x14); return 1; }
 
 // ---------- 符文之语属性说明（原版编年史的生成路径） ----------
@@ -100,21 +101,21 @@ static void preview_drop(uint8_t *b, preview_t *h) {
     h->d[0] = 1;
 }
 static int rw_desc(uint8_t *b, int rec, char *out, size_t n) {
-    out[0] = 0; uint8_t ver = *(uint8_t *)(b + 0x2127c48); if (ver < 1 || ver > 3) return 0;
-    uint64_t t = *(uint64_t *)(b + 0x2d64a18 + ver * 16), pl = player(b); if (!t || !pl) return 0;
+    out[0] = 0; uint8_t ver = *(uint8_t *)(b + DA(0x2127c48)); if (ver < 1 || ver > 3) return 0;
+    uint64_t t = *(uint64_t *)(b + DA(0x2d64a18) + ver * 16), pl = player(b); if (!t || !pl) return 0;
     uint64_t rr = *(uint64_t *)(t + 0x1880); uint32_t rn = *(uint32_t *)(t + 0x1888); if (!rr || rec < 0 || (uint32_t)rec >= rn) return 0;
     const uint8_t *e = (const uint8_t *)(rr + (uint64_t)rec * 0xe8);
-    preview_t h = ((preview_t (*)(int, int, int, int))(b + 0x367890))(2, *(uint16_t *)(e + 0x46), 1, 1);
+    preview_t h = ((preview_t (*)(int, int, int, int))(b + DA(0x367890)))(2, *(uint16_t *)(e + 0x46), 1, 1);
     if (!h.item) { preview_drop(b, &h); return 0; }
     uint8_t props[16 * (7 + 18)]; uint64_t np = 0;
     for (int k = 0; k < 7 && *(int16_t *)(e + 0x74 + 16 * k) >= 0; k++) memcpy(props + 16 * np++, e + 0x74 + 16 * k, 16);
     uint64_t ir = *(uint64_t *)(t + 0x15c0), gt = *(uint64_t *)(t + 0x1678), gn = *(uint64_t *)(t + 0x1680); uint32_t in = *(uint32_t *)(t + 0x15c8);
-    int grp = ((int (*)(uint64_t))(b + 0x5757a0))(h.item);
+    int grp = ((int (*)(uint64_t))(b + DA(0x5757a0)))(h.item);
     for (int k = 0; k < 6 && grp >= 0 && grp < 3 && ir && gt; k++) { int32_t cls = *(int32_t *)(e + 0x5c + 4 * k); if (cls < 0 || (uint32_t)cls >= in) continue;
         int32_t gi = *(int32_t *)(ir + (uint64_t)cls * 0x1c0 + 0xf8); if (gi < 0 || (uint64_t)gi >= gn) continue;
         memcpy(props + 16 * np, (const void *)(gt + (uint64_t)gi * 0xc0 + 0x30 + 0x30 * grp), 0x30); np += 3; }
     struct { uint64_t n; uint8_t has; } cnt = { np, 1 };
-    gstr_t sres = ((gstr_t (*)(uint64_t, uint64_t, uint64_t, int, int, int, void *, void *))(b + 0x374f00))(pl, pl, h.item, 0, 1, 0, props, &cnt);
+    gstr_t sres = ((gstr_t (*)(uint64_t, uint64_t, uint64_t, int, int, int, void *, void *))(b + DA(0x374f00)))(pl, pl, h.item, 0, 1, 0, props, &cnt);
     size_t k = sres.p && sres.len < n ? sres.len : (sres.p ? n - 1 : 0); if (k) memcpy(out, sres.p, k); out[k] = 0;
     if (sres.p && !(sres.cap >> 63)) g_free(b, sres.p);
     preview_drop(b, &h);
@@ -132,19 +133,19 @@ typedef struct { int inv, stash, shared, stack, cube; } have_t;
 static uint32_t shared_unit_id(uint8_t *b); static uint64_t unit_any(uint8_t *b, uint32_t id, int type);
 // 共享仓库：按客户端拼 0x46 时的取法找当前页的单位（玩家类单位，mini 实测：id 2、物品就在它身上；main+0x652780 那个在这一局是空的）；找不到再退回 0x652780
 // Shared stash: find the current page's unit the way the client does when building 0x46 (a player-class unit; measured on the second Mac: id 2, the items are right on it; the one at main+0x652780 is empty in this run); if not found, fall back to 0x652780
-static int owners(uint8_t *b, uint64_t pl, uint64_t us[3]) { us[0] = pl; us[1] = ((uint64_t (*)(uint64_t))(b + 0x652650))(pl); uint32_t sid = shared_unit_id(b); us[2] = sid ? unit_any(b, sid, 0) : 0;
-    if (!us[2]) us[2] = ((uint64_t (*)(uint64_t))(b + 0x652780))(pl); if (us[2] == us[1] || us[2] == pl) us[2] = 0; return 3; }
+static int owners(uint8_t *b, uint64_t pl, uint64_t us[3]) { us[0] = pl; us[1] = ((uint64_t (*)(uint64_t))(b + DA(0x652650)))(pl); uint32_t sid = shared_unit_id(b); us[2] = sid ? unit_any(b, sid, 0) : 0;
+    if (!us[2]) us[2] = ((uint64_t (*)(uint64_t))(b + DA(0x652780)))(pl); if (us[2] == us[1] || us[2] == pl) us[2] = 0; return 3; }
 // 共享仓库当前页的单位 id：照客户端拼 0x46 时的取法（main+0x3b589c–0x3b5938）——界面状态表 [main+0x2f05450]（{桶数, 桶数组}，按固定键取），
 // 键 0x8d4d18a675312bd4 的那一项 +0x10 → +0x10 → u32。没有返回 0
 // Unit id of the shared stash's current page: fetched the way the client does when building 0x46 (main+0x3b589c-0x3b5938) - UI state table [main+0x2f05450] ({bucket count, bucket array}, looked up by a fixed key),
 // the entry with key 0x8d4d18a675312bd4, +0x10 → +0x10 → u32. Returns 0 if absent
 static uint32_t shared_unit_id(uint8_t *b) {
-    uint64_t m = *(uint64_t *)(b + 0x2f05450), bk = m ? *(uint64_t *)(m + 8) : 0, n = m ? *(uint64_t *)m : 0; if (!bk || !n) return 0;
+    uint64_t m = *(uint64_t *)(b + DA(0x2f05450)), bk = m ? *(uint64_t *)(m + 8) : 0, n = m ? *(uint64_t *)m : 0; if (!bk || !n) return 0;
     const uint64_t key = 0x8d4d18a675312bd4ull; uint64_t node = *(uint64_t *)(bk + 8 * ((n - 1) & 0x1f864eb9001295cdull));
     for (int g = 0; node && g < 64; g++, node = *(uint64_t *)node) if (*(uint64_t *)(node + 8) == key) { uint64_t a1 = *(uint64_t *)(node + 0x10), a2 = a1 ? *(uint64_t *)(a1 + 0x10) : 0; return a2 ? *(uint32_t *)a2 : 0; }
     return 0;
 }
-static uint64_t unit_any(uint8_t *b, uint32_t id, int type) { return ((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + 0x45f5f0))((uint64_t)(uintptr_t)(b + 0x2d603a0 + type * 0x400), id & 0x7f, id, (uint32_t)type); }
+static uint64_t unit_any(uint8_t *b, uint32_t id, int type) { return ((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + DA(0x45f5f0)))((uint64_t)(uintptr_t)(b + DA(0x2d603a0) + type * 0x400), id & 0x7f, id, (uint32_t)type); }
 static uint64_t first_item(uint64_t u) { uint64_t c = u ? *(uint64_t *)(u + 0x90) : 0; return c && *(uint32_t *)c == 0x01020304 ? *(uint64_t *)(c + 0x10) : 0; }
 static struct { uint32_t base; int n; cand_t c[NROW]; int open; } g_list;   // 打开着的清单 | The currently open list
 static int rune_lv(uint8_t *b, uint64_t t, int cls, int lvoff) { uint64_t ir = *(uint64_t *)(t + 0x15c0); uint32_t in = *(uint32_t *)(t + 0x15c8); return ir && cls >= 0 && (uint32_t)cls < in && lvoff >= 0 ? *(uint8_t *)(ir + (uint64_t)cls * 0x1c0 + lvoff) : 0; }
@@ -181,7 +182,7 @@ static int base_where(uint8_t *b, uint64_t pl, uint64_t it, int *page, int *x, i
 static int build_list(uint8_t *b, uint64_t it) {
     uint64_t t = tables(b, it), pl = player(b); if (!t || !pl || !base_ok(b, it, t)) return 0;
     if (g_lvoff == -1) { g_lvoff = find_lvoff(t); if (g_lvoff < 0) LOG("【红】符文之语：物品表里没找到「需求等级」那一列（锚点物品对不上），清单不显示等级"); else LOG("符文之语：物品表「需求等级」偏移 %#x", g_lvoff); if (g_lvoff < 0) g_lvoff = -2; }
-    int ns = sockets(b, it), stash_open = *(uint8_t *)(b + 0x2d5ff60) != 0, bp = 0, bx = 0, by = 0, bsl = 0, bw = base_where(b, pl, it, &bp, &bx, &by, &bsl);
+    int ns = sockets(b, it), stash_open = *(uint8_t *)(b + DA(0x2d5ff60)) != 0, bp = 0, bx = 0, by = 0, bsl = 0, bw = base_where(b, pl, it, &bp, &bx, &by, &bsl);
     int can_put = bw && !(bw == 1 && bp == PG_STASH && !stash_open);   // 底材在能镶的位置（储藏箱里的要箱子开着）；共享仓库里的照列、不出按钮 | Base item is in a socketable location (one in the stash needs the stash open); one in the shared stash is still listed, without a button
     uint64_t rr = *(uint64_t *)(t + 0x1880), rn = *(uint64_t *)(t + 0x1888); g_list.n = 0;
     for (uint64_t r = 0; rr && r < rn && g_list.n < NROW; r++) { const uint8_t *e = (const uint8_t *)(rr + r * 0xe8);
@@ -215,9 +216,9 @@ static uint64_t find_w(uint64_t w, const char *name, int dep) {   // 按名字�
     return 0;
 }
 static void set_text(uint8_t *b, uint64_t w, const char *s) {   // 同 dm_update.c：TextBoxWidget（虚表 main+0x20ba4c8）字符串赋值 0x136e5c + 刷新 0xadc434 | Same as dm_update.c: TextBoxWidget (vtable main+0x20ba4c8) string assign 0x136e5c + refresh 0xadc434
-    if (!w || *(uint64_t *)w - (uint64_t)(uintptr_t)b != 0x20ba4c8) return;
+    if (!w || *(uint64_t *)w - (uint64_t)(uintptr_t)b != DA(0x20ba4c8)) return;
     size_t n = strlen(s); if (*(uint64_t *)(w + 0x90) == n && !memcmp(*(const char **)(w + 0x88), s, n)) return;
-    ((void *(*)(uint64_t, const char *, uint64_t))(b + 0x136e5c))(w + 0x88, s, n); ((void (*)(uint64_t))(b + 0xadc434))(w);
+    ((void *(*)(uint64_t, const char *, uint64_t))(b + DA(0x136e5c)))(w + 0x88, s, n); ((void (*)(uint64_t))(b + DA(0xadc434)))(w);
 }
 static void place(uint64_t w, int x, int y) { if (!w) return; int32_t *r = (int32_t *)(w + 0x70); if (r[0] == x && r[1] == y) return; r[0] = x; r[1] = y; ((void (*)(uint64_t))*(uint64_t *)(*(uint64_t *)w + 0x10))(w); }
 #define OFF 99999
@@ -229,7 +230,7 @@ static void place(uint64_t w, int x, int y) { if (!w) return; int32_t *r = (int3
 // When one page is not enough, paginate (do not cut off the overflow; switch pages like the stash page instead): a row of paging widgets at the bottom takes RW_NAV_H, copied from the stash page (left / right arrows + 「第 x/y 页」(Page x/y) in the middle)
 enum { RW_X = 262, RW_W = 1125, RW_Y0 = 60, RW_HEAD = 80, RW_L1 = 56, RW_LH = 48, RW_RGAP = 28, RW_PAD = 36, RW_GAP = 22, RW_NAV_H = 80, RW_PG_W = 230, RW_YMAX = 1470, RW_PER_PAGE = 8 };   // 每页最多 8 个，每两个之间一条分隔线 | At most 8 per page, with one separator between every two
 static int g_inv_open;   // 物品栏面板开着：按界面消息 OpenPanel / ClosePanel PlayerInventoryExpansionLayout 记（面板控件的可见位在没打开时也可能是 1，真机实测靠不住） | Inventory panel open: tracked by the UI messages OpenPanel / ClosePanel PlayerInventoryExpansionLayout (the panel widget's visible bit can also be 1 when it is not open; measured on a real device, unreliable)
-static uint64_t inv_panel(uint8_t *b) { if (!g_inv_open) return 0; uint64_t root = *(uint64_t *)(b + 0x2f05458); return root ? find_w(root, "PlayerInventoryExpansionLayout", 0) : 0; }
+static uint64_t inv_panel(uint8_t *b) { if (!g_inv_open) return 0; uint64_t root = *(uint64_t *)(b + DA(0x2f05458)); return root ? find_w(root, "PlayerInventoryExpansionLayout", 0) : 0; }
 // 打开时把控件指针缓存下来（面板活着期间不变），每帧重排只读宽度、写位置。整组带界面代号 ui_gen（dm_cursor.h）：代号变了且物品栏面板已不在界面树上 = 重建过，整组作废，
 // 清单当作已关、不碰旧控件（w_stale；切布局 / 切语言 / 面板卸载都会重建，旧控件已释放）
 // Cache the widget pointers on open (unchanged while the panel is alive); each per-frame re-layout only reads widths and writes positions. The whole group carries the UI generation ui_gen (dm_cursor.h): generation changed and the inventory panel no longer in the UI tree = rebuilt, the whole group is invalidated,
@@ -391,7 +392,7 @@ static int det_check(int log) {
 static void det_text(uint8_t *b, int i, char *out, size_t n) {
     static char d[4096]; out[0] = 0; if (!rw_desc(b, g_list.c[i].rec, d, sizeof d)) return;
     uint64_t it = unit_item(b, g_list.base); char bn[96] = "", lv[64] = "", so[64] = "", ins[300];
-    if (it) { uint32_t code = ((uint32_t (*)(uint64_t))(b + 0x570260))(it); char ck[5] = {0}; memcpy(ck, &code, 4); for (int k = 3; k >= 0 && ck[k] == ' '; k--) ck[k] = 0; loc_tb(b, ck, bn, sizeof bn); }
+    if (it) { uint32_t code = ((uint32_t (*)(uint64_t))(b + DA(0x570260)))(it); char ck[5] = {0}; memcpy(ck, &code, 4); for (int k = 3; k >= 0 && ck[k] == ' '; k--) ck[k] = 0; loc_tb(b, ck, bn, sizeof bn); }
     char f[64]; loc_tb(b, "ItemStats1p", f, sizeof f); { char *q = strstr(f, "%d"); if (q && g_list.c[i].lv) { *q = 0; snprintf(lv, sizeof lv, "%s%d%s", f, g_list.c[i].lv, q + 2); } }
     loc_tb(b, "Socketable", f, sizeof f); { char *q = strstr(f, "%i"); if (q && it) { *q = 0; snprintf(so, sizeof so, "%s%d%s", f, sockets(b, it), q + 2); } }
     snprintf(ins, sizeof ins, "\n" CC "0%s%s%s%s%s", so, *lv ? "\n" CC "0" : "", lv, *bn ? "\n" CC "0" : "", bn);   // 倒排：先写镶孔（显示在最下） | Reversed order: write the sockets line first (displayed at the bottom)
@@ -406,7 +407,7 @@ static void det_open(uint8_t *b, int i) {
 }
 static void ui_fill(uint8_t *b, uint64_t it) {
     uint64_t t = tables(b, it), pl = player(b); if (!W.panel || !t || !pl) return; char s[256];
-    uint32_t code = ((uint32_t (*)(uint64_t))(b + 0x570260))(it); char ck[5] = {0}; memcpy(ck, &code, 4); for (int k = 3; k >= 0 && ck[k] == ' '; k--) ck[k] = 0;
+    uint32_t code = ((uint32_t (*)(uint64_t))(b + DA(0x570260)))(it); char ck[5] = {0}; memcpy(ck, &code, 4); for (int k = 3; k >= 0 && ck[k] == ' '; k--) ck[k] = 0;
     char bn[96]; loc_tb(b, ck, bn, sizeof bn); snprintf(s, sizeof s, dm_str(b, "dmRwTitle"), bn, sockets(b, it)); set_text(b, W.title, s);
     W.b = b;   // 分几页、每页哪几个由 ui_layout 按量出的宽高算 | How many pages and which entries go on each page are computed by ui_layout from the measured widths and heights
     for (int i = 0; i < g_list.n && i < NROW; i++) { cand_t *c = &g_list.c[i];
@@ -486,9 +487,9 @@ int dm_runeword_done_count(void) { return atomic_load(&g_job_done); }
 static void job_readback(uint8_t *b, const char *how) {
     uint64_t it = b ? unit_item(b, g_job.base) : 0, d = it ? *(uint64_t *)(it + 0x10) : 0; char rs[64] = ""; size_t o = 0; int n = 0;
     uint64_t c = it ? *(uint64_t *)(it + 0x90) : 0;
-    for (uint64_t x = c ? *(uint64_t *)(c + 0x10) : 0; x && n < 8; n++) { uint64_t xd = *(uint64_t *)(x + 0x10); uint32_t cd = ((uint32_t (*)(uint64_t))(b + 0x570260))(x);
+    for (uint64_t x = c ? *(uint64_t *)(c + 0x10) : 0; x && n < 8; n++) { uint64_t xd = *(uint64_t *)(x + 0x10); uint32_t cd = ((uint32_t (*)(uint64_t))(b + DA(0x570260)))(x);
         o += snprintf(rs + o, sizeof rs - o, "%s%.3s", n ? " " : "", (const char *)&cd); if (o >= sizeof rs) o = sizeof rs - 1; x = xd ? *(uint64_t *)(xd + 0xb0) : 0; }
-    uint32_t code = it ? ((uint32_t (*)(uint64_t))(b + 0x570260))(it) : 0;
+    uint32_t code = it ? ((uint32_t (*)(uint64_t))(b + DA(0x570260)))(it) : 0;
     LOG("符文之语：成型读回（%s）底材 id %u「%.3s」%d 孔、孔里 %d 颗（%s）标志 %#x", how, g_job.base, (const char *)&code, it ? sockets(b, it) : -1, n, rs, d ? *(uint32_t *)(d + 0x18) : 0);
     atomic_fetch_add(&g_job_done, 1);
 }
@@ -501,7 +502,7 @@ static void job_stop(const char *why, int red) {
         else { dm_held_stow(); LOG("符文之语：手上的符文（id %u）收进背包（来源是%s）", g_job.rune, sr->kind == SRC_STACK ? "符文页成叠" : "共享仓库"); } }
     LOG("%s符文之语：一键合成停（%s；已镶 %d / %d；符文 id %u %s 模式 %d；底材孔里 %d 颗）", red ? "【红】" : "", why, g_job.k, g_job.nr, g_job.rune, r ? "在" : "不在", r ? (int)*(uint32_t *)(r + 0xc) : -1, bs ? nfilled(bs) : -1);
     g_job.st = 0; job_readback(b, "中途停"); }
-static int item_panel_open(uint8_t *b) { return inv_panel(b) || *(uint8_t *)(b + 0x2d5ff60); }   // 物品栏或储藏箱开着：光标上拿着东西而没有物品面板时，客户端会自己发 0x17 把它丢到地上（Mac 宿主实测） | Inventory panel or stash open: when something is on the cursor with no item panel, the client sends 0x17 by itself and drops it on the ground (measured on the Mac host)
+static int item_panel_open(uint8_t *b) { return inv_panel(b) || *(uint8_t *)(b + DA(0x2d5ff60)); }   // 物品栏或储藏箱开着：光标上拿着东西而没有物品面板时，客户端会自己发 0x17 把它丢到地上（Mac 宿主实测） | Inventory panel or stash open: when something is on the cursor with no item panel, the client sends 0x17 by itself and drops it on the ground (measured on the Mac host)
 static void job_start(uint8_t *b, int row) {
     if (g_job.st || row < 0 || row >= g_list.n || !g_list.c[row].ok) return;
     uint64_t it = unit_item(b, g_list.base), pl = player(b), t = it ? tables(b, it) : 0; int hw, hh;
@@ -512,7 +513,7 @@ static void job_start(uint8_t *b, int row) {
     if (!still) { list_close(b, "预检：符文已不齐"); return; }
     memset(&g_job, 0, sizeof g_job); g_job.rec = c.rec; g_job.nr = c.nr; memcpy(g_job.cls, c.cls, sizeof c.cls); g_job.base = g_list.base;
     g_job.bkind = base_where(b, pl, it, &g_job.bpage, &g_job.bx, &g_job.by, &g_job.bslot);
-    int stash_open = *(uint8_t *)(b + 0x2d5ff60) != 0;
+    int stash_open = *(uint8_t *)(b + DA(0x2d5ff60)) != 0;
     if (!g_job.bkind || (g_job.bkind == 1 && g_job.bpage == PG_STASH && !stash_open)) { list_close(b, "预检：底材位置不能镶"); LOG("符文之语：预检没过（底材位置不能镶），不动"); return; }
     for (int k = 0; k < c.nr; k++) if (!pick_src(b, pl, c.cls[k], stash_open, k, &g_job.src[k])) { list_close(b, "预检：符文来源不齐"); LOG("符文之语：预检没过（第 %d 颗没有可取的来源），不动", k + 1); memset(&g_job, 0, sizeof g_job); return; }
     g_job.st = 2; list_close(b, "开始合成");
@@ -535,7 +536,7 @@ static void job_pump(uint8_t *b) {
         if (!r || *(uint32_t *)(r + 0xc) != 0) { job_stop("这颗符文的来源不见了", 1); return; }
         if (sr->kind == SRC_GRID) { uint8_t p[17] = {0x19}; uint32_t v[4] = { sr->id, (uint32_t)sr->x, (uint32_t)sr->y, (uint32_t)sr->page }; memcpy(p + 1, v, 16); send_pkt(b, p, 17); }
         else if (sr->kind == SRC_SHARED) { uint8_t p[13] = {0x46}; uint32_t v[3] = { sr->id, sr->unit, (uint32_t)sr->x | (uint32_t)sr->y << 16 }; memcpy(p + 1, v, 12); send_pkt(b, p, 13); }
-        else { static uint64_t fake[0x620 / 8]; fake[0x608 / 8] = r; ((void (*)(void *))(b + 0x39d724))(fake); }   // 原版「成叠取 1 件到光标」（发 0x63 子命令 1、目的地 0） | The original game's "take 1 from a stack to the cursor" (sends 0x63 subcommand 1, destination 0)
+        else { static uint64_t fake[0x620 / 8]; fake[0x608 / 8] = r; ((void (*)(void *))(b + DA(0x39d724)))(fake); }   // 原版「成叠取 1 件到光标」（发 0x63 子命令 1、目的地 0） | The original game's "take 1 from a stack to the cursor" (sends 0x63 subcommand 1, destination 0)
         g_job.rune = 0; g_job.st = 3; g_job.wait = 120;
         LOG("符文之语：第 %d 颗：从%s拿起（id %u%s）", g_job.k + 1, sr->kind == SRC_GRID ? (sr->page == PG_STASH ? "储藏箱格" : "背包格") : sr->kind == SRC_STACK ? "符文页成叠" : "共享仓库格", sr->id, sr->kind == SRC_STACK ? "，取 1 件" : ""); return; }
     case 3: {   // 等符文到光标上（成叠取出来的是新的一件，按手上那件认），到了就镶（0x28） | Wait for the rune to reach the cursor (one taken from a stack is a new item, identified by the item in hand); once there, socket it (0x28)
@@ -565,7 +566,7 @@ int dm_runeword_long_press(const dm_cursor_item_info *ci) {   // 长按物品分
     g_list.base = ci->id; g_list.open = 1; ui_show(b, 1); ui_fill(b, it); ui_layout(); g_check_at = 6;
     LOG("符文之语：长按 %s（id %u）→ 清单 %d 行（首行「%s」需要等级 %d %s）", ci->code, ci->id, g_list.n, g_list.c[0].name, g_list.c[0].lv, g_list.c[0].ok ? "可做" : "不可做");
     if (getenv("DM_TEST_RW_DESC") && !strcmp(getenv("DM_TEST_RW_DESC"), "all")) {   // 测试开关 =all：表里每个 complete 的符文之语都生成一遍原版说明，记行数（定详情字号用） | Test switch =all: generate the original game's description once for every complete runeword in the table and log the line counts (used to pick the detail font size)
-        uint8_t ver = *(uint8_t *)(b + 0x2127c48); uint64_t t = ver >= 1 && ver <= 3 ? *(uint64_t *)(b + 0x2d64a18 + ver * 16) : 0, rr = t ? *(uint64_t *)(t + 0x1880) : 0; uint32_t rn = t ? *(uint32_t *)(t + 0x1888) : 0;
+        uint8_t ver = *(uint8_t *)(b + DA(0x2127c48)); uint64_t t = ver >= 1 && ver <= 3 ? *(uint64_t *)(b + DA(0x2d64a18) + ver * 16) : 0, rr = t ? *(uint64_t *)(t + 0x1880) : 0; uint32_t rn = t ? *(uint32_t *)(t + 0x1888) : 0;
         int mx = 0, mxr = -1, cnt = 0, fail = 0; static char d[4096];
         for (uint32_t r = 0; rr && r < rn; r++) { if (!*(uint8_t *)(rr + (uint64_t)r * 0xe8 + 0x44)) continue; cnt++;
             if (!rw_desc(b, (int)r, d, sizeof d)) { fail++; continue; } int nl = 1; for (char *q = d; *q; q++) nl += *q == '\n';
@@ -628,11 +629,11 @@ static void pad_pump(uint8_t *b) {   // 游戏主线程（dm_runeword_pump） | 
     // back when the list closes
     if (!g_list.open && !g_job.st && parked) { parked = 0; dm_ui_hover_now(px, py); }
     if (!g_list.open && !g_job.st) {   // 按住对比键打开 | Opened by holding the compare button
-        uint64_t root = *(uint64_t *)(b + 0x2f05458), fm = root ? *(uint64_t *)(root + 0xd0) : 0; int held = 0;
-        for (int i = 0; fm && i < 2 && !held; i++) { uint64_t w = *(uint64_t *)(fm + (i ? 0x178 : 0x190)); held = w && *(uint64_t *)w - (uint64_t)(uintptr_t)b == 0x2089ab8 && *(uint8_t *)(w + 0x632); }
+        uint64_t root = *(uint64_t *)(b + DA(0x2f05458)), fm = root ? *(uint64_t *)(root + 0xd0) : 0; int held = 0;
+        for (int i = 0; fm && i < 2 && !held; i++) { uint64_t w = *(uint64_t *)(fm + (i ? 0x178 : 0x190)); held = w && *(uint64_t *)w - (uint64_t)(uintptr_t)b == DA(0x2089ab8) && *(uint8_t *)(w + 0x632); }
         uint64_t f = dm_guest_frame(); if (!held || !g_inv_open) { t0 = 0; fired = 0; }
         else if (!fired) { if (!t0) t0 = f; else if (f - t0 >= PAD_HOLD) { fired = 1; dm_cursor_item_info ci; if (dm_cursor_item(&ci)) { if (dm_runeword_long_press(&ci)) { W.psel = W.first; ui_layout(); LOG("符文之语：手柄按住对比键 %d 帧 → 打开清单", PAD_HOLD);
-                px = *(int32_t *)(b + 0x2d128f8); py = *(int32_t *)(b + 0x2d128fc); parked = 1; dm_ui_hover_now(*(int32_t *)(b + 0x211da38) * 2 / 100, *(int32_t *)(b + 0x211da3c) / 2); } } } }
+                px = *(int32_t *)(b + DA(0x2d128f8)); py = *(int32_t *)(b + DA(0x2d128fc)); parked = 1; dm_ui_hover_now(*(int32_t *)(b + DA(0x211da38)) * 2 / 100, *(int32_t *)(b + DA(0x211da3c)) / 2); } } } }
         atomic_store(&g_pad_ev, 0); return; }
     uint64_t ev = atomic_exchange(&g_pad_ev, 0); if (!ev || g_job.st) return;
     if (W.det >= 0) {   // 详情页 | Detail page
@@ -671,7 +672,7 @@ void dm_runeword_pump(void) {   // 取手柄处每帧调（游戏主线程，dm_
     if (at > 0 && sec >= at && open_fr && fr - open_fr > 30) { at = -1; uint64_t pl = player(b), us[3] = {0}; int done = 0; if (pl) owners(b, pl, us);
         for (int o = 0; o < 3 && !done; o++) for (uint64_t it = first_item(us[o]); it && !done; ) { uint64_t d = *(uint64_t *)(it + 0x10); if (!d) break;
             int pg = PAGE(d), here = !where[0] ? !o : !strcmp(where, "inv") ? !o && pg == PG_INV : !strcmp(where, "stash") ? !o && pg == PG_STASH : !strcmp(where, "shared") ? o > 0 : !strcmp(where, "equip") ? !o && *(uint32_t *)(it + 0xc) == 1 : 0;
-            uint32_t cd = ((uint32_t (*)(uint64_t))(b + 0x570260))(it); if (here && *(uint32_t *)(it + 0xc) <= 1 && !memcmp(&cd, code, strlen(code) < 4 ? strlen(code) : 4)) {
+            uint32_t cd = ((uint32_t (*)(uint64_t))(b + DA(0x570260)))(it); if (here && *(uint32_t *)(it + 0xc) <= 1 && !memcmp(&cd, code, strlen(code) < 4 ? strlen(code) : 4)) {
                 dm_cursor_item_info ci; memset(&ci, 0, sizeof ci); ci.id = *(uint32_t *)(it + 8); memcpy(ci.code, code, 3); ci.container = *(uint32_t *)(it + 0xc) == 1 ? DM_ITEM_AT_EQUIP : o || pg == PG_STASH ? DM_ITEM_AT_STASH : DM_ITEM_AT_INVENTORY;
                 int ok = dm_runeword_long_press(&ci); LOG("测试 DM_TEST_RW_OPEN：第 %.1f 秒对 %s（id %u，单位 %d 页 %d，孔 %d）长按 → %s", sec, code, ci.id, o, pg, sockets(b, it), ok ? "开了清单" : "不是匹配底材"); done = ok; }
             it = *(uint64_t *)(d + 0xb0); }
@@ -679,7 +680,7 @@ void dm_runeword_pump(void) {   // 取手柄处每帧调（游戏主线程，dm_
             { uint32_t sid = shared_unit_id(b); LOG("测试 DM_TEST_RW_OPEN：共享仓库单位 id %u；另两个单位 id %u / %u", sid, us[1] ? *(uint32_t *)(us[1] + 8) : 0, us[2] ? *(uint32_t *)(us[2] + 8) : 0);
               for (int ty = 0; ty < 6 && sid; ty++) { uint64_t u = unit_any(b, sid, ty); if (!u) continue; int ni = 0; for (uint64_t q = first_item(u); q && ni < 200; ni++) { uint64_t qd = *(uint64_t *)(q + 0x10); q = qd ? *(uint64_t *)(qd + 0xb0) : 0; }
                   LOG("测试 DM_TEST_RW_OPEN：  按类型 %d 找到单位 %p，物品 %d 件", ty, (void *)u, ni); } }
-            for (int o = 0; o < 3; o++) for (uint64_t it = first_item(us[o]); it; ) { uint64_t d = *(uint64_t *)(it + 0x10); if (!d) break; uint32_t cd = ((uint32_t (*)(uint64_t))(b + 0x570260))(it);
+            for (int o = 0; o < 3; o++) for (uint64_t it = first_item(us[o]); it; ) { uint64_t d = *(uint64_t *)(it + 0x10); if (!d) break; uint32_t cd = ((uint32_t (*)(uint64_t))(b + DA(0x570260)))(it);
                 if (!memcmp(&cd, code, strlen(code) < 4 ? strlen(code) : 4)) LOG("测试 DM_TEST_RW_OPEN：  id %u 单位 %d 页 %u 模式 %u 孔 %d", *(uint32_t *)(it + 8), o, PAGE(d), *(uint32_t *)(it + 0xc), sockets(b, it));
                 it = *(uint64_t *)(d + 0xb0); } } }
     // 测试开关 DM_TEST_RW_LIST=<秒>：到这一秒把玩家三个单位里带符文之语位（物品标志 0x04000000）的物品列一遍（存档读回验证用，只读）
@@ -687,9 +688,9 @@ void dm_runeword_pump(void) {   // 取手柄处每帧调（游戏主线程，dm_
     static double ls = -2; if (ls == -2) { const char *e = getenv("DM_TEST_RW_LIST"); ls = e ? atof(e) : -1; }
     if (ls > 0 && sec >= ls) { ls = -1; uint64_t pl = player(b), us[3]; int n = 0; if (pl) { owners(b, pl, us);
         for (int o = 0; o < 3; o++) for (uint64_t it = first_item(us[o]); it; ) { uint64_t d = *(uint64_t *)(it + 0x10); if (!d) break;
-            if (*(uint32_t *)(d + 0x18) & 0x04000000) { uint32_t cd = ((uint32_t (*)(uint64_t))(b + 0x570260))(it); LOG("测试 DM_TEST_RW_LIST：符文之语物品 id %u「%.4s」品质 %u 单位 %d 页 %u 模式 %u 孔里 %d 颗 标志 %#x", *(uint32_t *)(it + 8), (const char *)&cd, *(uint32_t *)d, o, PAGE(d), *(uint32_t *)(it + 0xc), nfilled(it), *(uint32_t *)(d + 0x18)); n++;
+            if (*(uint32_t *)(d + 0x18) & 0x04000000) { uint32_t cd = ((uint32_t (*)(uint64_t))(b + DA(0x570260)))(it); LOG("测试 DM_TEST_RW_LIST：符文之语物品 id %u「%.4s」品质 %u 单位 %d 页 %u 模式 %u 孔里 %d 颗 标志 %#x", *(uint32_t *)(it + 8), (const char *)&cd, *(uint32_t *)d, o, PAGE(d), *(uint32_t *)(it + 0xc), nfilled(it), *(uint32_t *)(d + 0x18)); n++;
                 struct { uint64_t n; uint8_t has; } c0 = { 0, 0 };   // 原版给真物品出说明的调法（main+0x37a4d8 等 6 处：不带属性列表）——与详情文字逐条对照用 | How the original game produces the description for a real item (main+0x37a4d8 etc., 6 sites: without a stat list) -- used for comparing against the detail text entry by entry
-                gstr_t tip = ((gstr_t (*)(uint64_t, uint64_t, uint64_t, int, int, int, void *, void *))(b + 0x374f00))(pl, pl, it, 0, 1, 0, NULL, &c0);
+                gstr_t tip = ((gstr_t (*)(uint64_t, uint64_t, uint64_t, int, int, int, void *, void *))(b + DA(0x374f00)))(pl, pl, it, 0, 1, 0, NULL, &c0);
                 if (tip.p) { static char tb[4096]; size_t k = tip.len < sizeof tb - 1 ? tip.len : sizeof tb - 1; memcpy(tb, tip.p, k); tb[k] = 0; for (char *q = tb; *q; q++) if (*q == '\n') *q = '|';
                     LOG("测试 DM_TEST_RW_LIST：原版说明 %s", tb); if (!(tip.cap >> 63)) g_free(b, tip.p); } }
             it = *(uint64_t *)(d + 0xb0); } }

@@ -35,6 +35,7 @@
 //       Here the terror zone clock reads (hle_time.c) are made to return a moment falling in the WorldstoneKeep slot, and then 0x636a60 is called once the way these two places do, to apply it; on leaving 132 / the stage 10 death /
 //       on finishing, the forcing is removed and it is applied once more by the real clock, so zones outside the run and after the boss rush rotate as usual.
 #include "dm_bossrush.h"
+#include "dm_port.h"
 #include "dm_unit.h"
 #include "hle.h"
 #include "dm.h"
@@ -89,15 +90,15 @@ void dm_game_notice(uint8_t *main_base, const char *text) {
     B = main_base; static char line[200]; strlcpy(line, text, sizeof line);
     static uint64_t txt[3], who[6], o1[8], o2[8], o3[8], o4[8];
     size_t n = strlen(line); txt[0] = (uint64_t)(uintptr_t)line; txt[1] = n; txt[2] = 0x8000000000000000ull | n;
-    const uint8_t *g = B + 0x2d52c88; memset(who, 0, sizeof who); *(uint32_t *)who = *(const uint32_t *)g; who[1] = *(const uint64_t *)(g + 8); who[2] = *(const uint64_t *)(g + 16); who[3] = 0x8000000000000000ull | who[2];
+    const uint8_t *g = B + DA(0x2d52c88); memset(who, 0, sizeof who); *(uint32_t *)who = *(const uint32_t *)g; who[1] = *(const uint64_t *)(g + 8); who[2] = *(const uint64_t *)(g + 16); who[3] = 0x8000000000000000ull | who[2];
     memset(o1, 0, sizeof o1); memset(o2, 0, sizeof o2); memset(o3, 0, sizeof o3); memset(o4, 0, sizeof o4);
-    ((void (*)(uint64_t, void *, int, int, void *, void *, void *, void *, uint64_t, uint64_t))(B + 0xab2ab0))((uint64_t)(uintptr_t)(B + 0x2e3d7d0), txt, 4, 0, who, o1, o2, o3, (uint64_t)(uintptr_t)o4, 0);
+    ((void (*)(uint64_t, void *, int, int, void *, void *, void *, void *, uint64_t, uint64_t))(B + DA(0xab2ab0)))((uint64_t)(uintptr_t)(B + DA(0x2e3d7d0)), txt, 4, 0, who, o1, o2, o3, (uint64_t)(uintptr_t)o4, 0);
     // 系统提示框（切难度生效时那个框）：界面消息 {NotificationMessage, SystemNotification}（FNV-1a 64）交给 0x3d8b74(文字, 消息)——
     // 升级 / 任务更新的提示框也走这一句（0xab5c40、0x306d54）；文字是 UTF-8 串，同 0x7f5630 取出的本地化串
     // System notification box (the box shown when a difficulty switch takes effect): the UI message {NotificationMessage, SystemNotification} (FNV-1a 64) is handed to 0x3d8b74(text, message) --
     // the level-up / quest-update notification boxes also go through this call (0xab5c40, 0x306d54); the text is a UTF-8 string, same as the localized string fetched by 0x7f5630
     { static uint64_t msg[4]; msg[0] = 0xd106c9eabf113da5ull; msg[1] = 0x8fa6af1ab5b75b23ull; msg[2] = 0; msg[3] = 1;
-      ((void (*)(const char *, void *))(B + 0x3d8b74))(line, msg); }
+      ((void (*)(const char *, void *))(B + DA(0x3d8b74)))(line, msg); }
 }
 // 我们建的门的名牌（秘境门「大秘境」、首领连战门「Boss 连战」，不改原版字符串表里通用的「传送门」）。
 //   名牌：客户端取物件表记录（数据表根 +0x1548，每条 0x168）+0x42 的串键（342 / 298 都是 "portal"）→ 0x7f5630 取本地化串（0x442bc0 内 0x4447f8）。
@@ -113,7 +114,7 @@ void dm_game_notice(uint8_t *main_base, const char *text) {
 //   and if the key is gone after the table is reloaded, attach it again); while the player is in Harrogath the string key of the door's class is replaced with our key, and written back on leaving town (in the original game neither class appears in Harrogath, so the only ones in town are our doors).
 static int loc_has(uint64_t map, const char *key, size_t n, uint64_t *bucket) {
     uint64_t cnt = rd(map), bk = rd(map + 8); if (!cnt || !bk || (cnt & (cnt - 1))) return -1;
-    uint64_t h[4] = {0}; ((void (*)(uint64_t *, const char *, uint64_t, int))(B + 0x1b6e1e0))(h, key, n, 0); *bucket = bk + 8 * (h[0] & (cnt - 1));   // 出参 16 字节（原版放 sp+0x50，下一格 +0x60 才是存的寄存器），只给 8 字节会写坏栈 | the out parameter is 16 bytes (the original game puts it at sp+0x50, and only the next slot +0x60 holds saved registers); giving it only 8 bytes corrupts the stack
+    uint64_t h[4] = {0}; ((void (*)(uint64_t *, const char *, uint64_t, int))(B + DA(0x1b6e1e0)))(h, key, n, 0); *bucket = bk + 8 * (h[0] & (cnt - 1));   // 出参 16 字节（原版放 sp+0x50，下一格 +0x60 才是存的寄存器），只给 8 字节会写坏栈 | the out parameter is 16 bytes (the original game puts it at sp+0x50, and only the next slot +0x60 holds saved registers); giving it only 8 bytes corrupts the stack
     for (uint64_t nd = rd(*bucket); nd; nd = rd(nd)) if (rd(nd + 0x10) == n && !memcmp((const void *)(uintptr_t)rd(nd + 8), key, n)) return 1;
     return 0;
 }
@@ -127,11 +128,11 @@ static void loc_add(uint64_t map, const char *key, const char *val) {
 }
 void dm_door_label(uint8_t *main_base, uint64_t G, int cls, const char *key, int in_town) {
     B = main_base; static struct { int cls; char orig[0x40]; } sv[4]; static int nsv;
-    uint64_t T = rd((uint64_t)(uintptr_t)(B + 0x2d64a18 + *(uint8_t *)(uintptr_t)(G + 0x106) * 16)); if (!T || (uint64_t)cls >= rd(T + 0x1550)) return;
+    uint64_t T = rd((uint64_t)(uintptr_t)(B + DA(0x2d64a18) + *(uint8_t *)(uintptr_t)(G + 0x106) * 16)); if (!T || (uint64_t)cls >= rd(T + 0x1550)) return;
     char *k = (char *)(uintptr_t)(rd(T + 0x1548) + (uint64_t)cls * 0x168 + 0x42); int i = 0; while (i < nsv && sv[i].cls != cls) i++;
     if (i == nsv) { if (nsv == 4) return; sv[i].cls = cls; memcpy(sv[i].orig, k, sizeof sv[i].orig); nsv++; }
-    if (in_town) { uint32_t li = *(volatile uint32_t *)(B + 0x20ae4e0);   // 当前语言号（main+0x20ae4e0，同 diag.c SetLanguage 记录）：文字从多语表取（简中 / 繁中用中文，esES / esMX 用西语，其余英文） | Current language number (main+0x20ae4e0, same as the SetLanguage record in diag.c): text taken from the multilingual table (Chinese for Simplified / Traditional Chinese, Spanish for esES / esMX, English otherwise)
-        loc_add((uint64_t)(uintptr_t)(B + 0x2d71030), key, dm_ui_group(key, dm_lang_group_of((int)li))); loc_add((uint64_t)(uintptr_t)(B + 0x2d70ff0), key, dm_ui_group(key, DM_LG_EN));
+    if (in_town) { uint32_t li = *(volatile uint32_t *)(B + DA(0x20ae4e0));   // 当前语言号（main+0x20ae4e0，同 diag.c SetLanguage 记录）：文字从多语表取（简中 / 繁中用中文，esES / esMX 用西语，其余英文） | Current language number (main+0x20ae4e0, same as the SetLanguage record in diag.c): text taken from the multilingual table (Chinese for Simplified / Traditional Chinese, Spanish for esES / esMX, English otherwise)
+        loc_add((uint64_t)(uintptr_t)(B + DA(0x2d71030)), key, dm_ui_group(key, dm_lang_group_of((int)li))); loc_add((uint64_t)(uintptr_t)(B + DA(0x2d70ff0)), key, dm_ui_group(key, DM_LG_EN));
         if (strcmp(k, key)) { memset(k, 0, sizeof sv[i].orig); strlcpy(k, key, sizeof sv[i].orig); LOG("门名牌：物件 %d 串键换成 %s", cls, key); } }
     else if (!strcmp(k, key)) { memcpy(k, sv[i].orig, sizeof sv[i].orig); LOG("门名牌：物件 %d 串键写回 %s", cls, sv[i].orig); }   // 只撤自己挂的那个键：同一类物件两处用（298 = 城里的首领连战门、秘境图里的回城门），各管各的 | only remove the key we attached ourselves: the same object class is used in two places (298 = the boss rush door in town, the return-to-town door in rift maps), each managing its own
 }
@@ -145,7 +146,7 @@ int dm_bossrush_owns(uint32_t id) { for (int i = 0; i < R.nboss && i < 3; i++) i
 // 在 (x, y) 附近找空地：返回房间，坐标写回
 // Find open ground near (x, y): returns the room, coordinates are written back
 static uint64_t free_spot(uint64_t G, uint64_t room, int32_t pos[2]) {
-    uint64_t out = 0; ((void (*)(uint64_t, uint64_t, int32_t *, int, int, uint64_t *, int, int))(B + 0x7160d0))(G, room, pos, 3, 0x400, &out, 4, 100); return out;
+    uint64_t out = 0; ((void (*)(uint64_t, uint64_t, int32_t *, int, int, uint64_t *, int, int))(B + DA(0x7160d0)))(G, room, pos, 3, 0x400, &out, 4, 100); return out;
 }
 static uint64_t level_of(uint64_t u) { return dm_unit_level_ptr(u); }   // 逐步判空（dm_unit.h） | null-checked at every step (dm_unit.h)
 // 关卡的房间链：关卡 +0x10 起，下一个 +0x48，范围 +0x60 / +0x64 / +0x68 / +0x6c（×5 = 格），已载入的房间 +0x58（同 dm_world.c 关卡信息）
@@ -184,7 +185,7 @@ static int door_ids(uint64_t G, uint32_t *ids, int max) {   // 当前所有 298 
 static uint32_t make_door(uint64_t G, uint64_t player, uint64_t room, int32_t pos[2], int target, int xy[2]) {
     uint64_t rr = free_spot(G, room, pos); if (!rr) return 0;
     uint32_t old[32]; int nold = door_ids(G, old, 32);
-    int ok = ((int (*)(uint64_t, uint64_t, uint64_t, int, int, int, uint64_t, int, uint64_t, uint64_t))(B + 0x7bfde0))(G, player, rr, pos[0], pos[1], target, 0, DOOR_OBJ, 0, 1);
+    int ok = ((int (*)(uint64_t, uint64_t, uint64_t, int, int, int, uint64_t, int, uint64_t, uint64_t))(B + DA(0x7bfde0)))(G, player, rr, pos[0], pos[1], target, 0, DOOR_OBJ, 0, 1);
     if (!ok) return 0;
     uint32_t best = 0; int bd = 1 << 30;
     for (int b = 0; b < 128; b++) for (uint64_t u = rd(G + 0x2230 + 2 * 0x400 + 8 * b); u; u = rd(u + 0x158)) {
@@ -203,7 +204,7 @@ static int eligible(uint64_t G, uint64_t player) {   // 当前难度已打过巴
 
 static void tz_live(void) { atomic_store(&g_dm_tz_live_ns, (uint64_t)clock_gettime_nsec_np(CLOCK_MONOTONIC) + 1000000000ull); }   // 每拍续 1 秒：本局停拍（退出 / 崩溃）后强制自动失效 | extended by 1 second every tick: the forcing expires automatically once this run stops ticking (exit / crash)
 static void tz_set(uint64_t G, int on) {
-    uint64_t (*zone)(uint64_t) = (uint64_t (*)(uint64_t))(B + 0x58f1e0); void (*apply)(uint64_t, uint64_t, int) = (void (*)(uint64_t, uint64_t, int))(B + 0x636a60);
+    uint64_t (*zone)(uint64_t) = (uint64_t (*)(uint64_t))(B + DA(0x58f1e0)); void (*apply)(uint64_t, uint64_t, int) = (void (*)(uint64_t, uint64_t, int))(B + DA(0x636a60));
     if (on) { tz_live();
         if (!R.tz_time) { int64_t now = time(NULL);   // 往后逐档（30 分钟一档）找落在 WorldstoneKeep 的时刻：该档记录的关卡表（+0x20 起每 0x40 两格）含 132 | search forward slot by slot (30 minutes per slot) for a moment that falls on WorldstoneKeep: that slot's record's level table (two entries every 0x40 from +0x20) contains 132
             for (int j = 0; j < 4000 && !R.tz_time; j++) { atomic_store(&g_dm_tz_time, now + j * 1800 + 60); uint64_t rc = zone(0); int hit = 0;
@@ -231,7 +232,7 @@ static void tz_set(uint64_t G, int on) {
 // Boss rush stages 5 and 10 are Baal themselves, so a run that finished the boss rush should not have another Baal anyway (as in the original game). So as soon as the stage 5 Baal dies (before opening the door to 132), entry 33 of the table is changed to place_nothing
 // (entry 51 has the same value {5, 0, 0}, which map building takes as "monster 817", spawning nothing); as soon as 132 is built and on the first tick the player is in the chamber, it is changed back immediately, so other maps and later map building are unaffected.
 // Runs that do not enter the boss rush do not touch this table, and the native Baal is there as usual
-static uint8_t *preset_slot(uint8_t ver) { uint64_t T = rd((uint64_t)(uintptr_t)(B + 0x2d64a18 + ver * 16)), a5 = T ? rd(T + 0x1060) : 0; return a5 ? (uint8_t *)(uintptr_t)(a5 + 4 * 33) : NULL; }
+static uint8_t *preset_slot(uint8_t ver) { uint64_t T = rd((uint64_t)(uintptr_t)(B + DA(0x2d64a18) + ver * 16)), a5 = T ? rd(T + 0x1060) : 0; return a5 ? (uint8_t *)(uintptr_t)(a5 + 4 * 33) : NULL; }
 static void baal_table(uint64_t G, int off) {
     if (off == R.table_off) return; uint8_t ver = off ? *(uint8_t *)(uintptr_t)(G + 0x106) : R.table_ver; uint8_t *r = preset_slot(ver);
     if (!r || r[0] != 5 || *(uint16_t *)(r + 2) != (off ? 544 : 0)) { LOG("【红】首领连战：怪物预设表第五幕第 33 条不是预期值（%s），不动", off ? "巴尔 544" : "place_nothing"); return; }
@@ -275,8 +276,8 @@ static void boss_drop_watch(uint64_t G, uint32_t t) {
             if (*(uint32_t *)(uintptr_t)(u + 8) <= max_item || (m != 3 && m != 5)) continue; uint64_t p = rd(u + 0x38); if (!p) continue; ix = *(int32_t *)(uintptr_t)(p + 0x10); iy = *(int32_t *)(uintptr_t)(p + 0x14);
             if (abs(ix - x) > 20 || abs(iy - y) > 20) continue; n++; uint32_t iid = *(uint32_t *)(uintptr_t)(u + 8);
             int k = 0;   // 客户端表归客户端线程管，这里只读、链长封顶（客体堆释放后仍可读，不会缺页） | the client table is managed by the client thread; here it is read-only and the chain length is capped (guest heap memory is still readable after being freed, no page fault)
-            for (uint64_t c = rd((uint64_t)(uintptr_t)(B + 0x2d603a0 + 4 * 0x400 + (iid & 0x7f) * 8)); c && k < 64; c = rd(c + 0x158), k++) if (*(uint32_t *)(uintptr_t)(c + 8) == iid) { nc++; break; } size_t L = strlen(lst); if (L < 180) snprintf(lst + L, sizeof lst - L, " %u", *(uint32_t *)(uintptr_t)(u + 4)); }
-        uint8_t d = *(uint8_t *)(uintptr_t)(G + 0x104), ver = *(uint8_t *)(uintptr_t)(G + 0x106); uint64_t T = rd((uint64_t)(uintptr_t)(B + 0x2d64a18 + ver * 16)), mt = T ? rd(T + 0xf90) : 0;
+            for (uint64_t c = rd((uint64_t)(uintptr_t)(B + DA(0x2d603a0) + 4 * 0x400 + (iid & 0x7f) * 8)); c && k < 64; c = rd(c + 0x158), k++) if (*(uint32_t *)(uintptr_t)(c + 8) == iid) { nc++; break; } size_t L = strlen(lst); if (L < 180) snprintf(lst + L, sizeof lst - L, " %u", *(uint32_t *)(uintptr_t)(u + 4)); }
+        uint8_t d = *(uint8_t *)(uintptr_t)(G + 0x104), ver = *(uint8_t *)(uintptr_t)(G + 0x106); uint64_t T = rd((uint64_t)(uintptr_t)(B + DA(0x2d64a18) + ver * 16)), mt = T ? rd(T + 0xf90) : 0;
         uint16_t *blk = mt ? (uint16_t *)(uintptr_t)(mt + (uint64_t)cls * 0x1fc + 0xc0 + d * 0x10) : NULL;
         extern _Atomic int g_dm_l_presses; int lp = atomic_load(&g_dm_l_presses);
         LOG("首领掉落读数：类号 %d 拍 %u 死于 %d,%d（难度 %u，宝藏格 普通 %u / 任务 %u），死后 25 拍尸体 20 格内新落地 %d 件%s%s；客户端有其中 %d 件；「显示物品」键本进程交给游戏 %d 次（%s）",
@@ -307,7 +308,7 @@ void dm_bossrush_tick(uint64_t G, uint64_t player, uint8_t *main_base) {
     // 测试开关 DM_TEST_WARP_LV=<拍>:<关卡号>（造现场用，亮度对比截图）：到这一拍照原版王座门的做法 0x634000(游戏, 玩家, 关卡, 11) 把人送进这个关卡，一局一次
     // Test switch DM_TEST_WARP_LV=<tick>:<level id> (for setting up a scenario, brightness comparison screenshots): at this tick send the player into this level the way the original game's Throne door does, 0x634000(game, player, level, 11), once per run
     { static int at = -1, wl; if (at < 0) { const char *e = getenv("DM_TEST_WARP_LV"); at = 0; if (e && sscanf(e, "%d:%d", &at, &wl) != 2) at = 0; }
-      if (at > 0 && t >= (uint32_t)at && lv != wl) { at = 0; LOG("测试 DM_TEST_WARP_LV：拍 %u 从关卡 %d 进 %d", t, lv, wl); ((void (*)(uint64_t, uint64_t, int, int))(B + 0x634000))(G, player, wl, 11); return; } }
+      if (at > 0 && t >= (uint32_t)at && lv != wl) { at = 0; LOG("测试 DM_TEST_WARP_LV：拍 %u 从关卡 %d 进 %d", t, lv, wl); ((void (*)(uint64_t, uint64_t, int, int))(B + DA(0x634000)))(G, player, wl, 11); return; } }
     if (R.eligible < 0) { R.eligible = eligible(G, player); R.total = *(uint8_t *)(uintptr_t)(G + 0x104) == 2 ? 12 : 10;
         LOG("首领连战：本局%s资格（难度 %u，共 %d 关）", R.eligible ? "有" : "没有", *(uint8_t *)(uintptr_t)(G + 0x104), R.total); }
     // 测试开关 DM_TEST_SPAWN=<拍>:<类号>:<dx>,<dy>（造现场用）：到拍在玩家格 + (dx, dy) 附近找空地刷一只怪（同连战刷首领：0x7160d0 找空地、0x7ce630 刷）。
@@ -316,7 +317,7 @@ void dm_bossrush_tick(uint64_t G, uint64_t player, uint8_t *main_base) {
     // Used to reproduce the boss top health bar (bosses far away / at the edge of the screen)
     { static int st = -1, at, cls, dx, dy; if (st < 0) { const char *e = getenv("DM_TEST_SPAWN"); st = e && sscanf(e, "%d:%d:%d,%d", &at, &cls, &dx, &dy) == 4 ? 0 : 1; }
       if (!st && t >= (uint32_t)at) { st = 1; int x = 0, y = 0; unit_xy(player, &x, &y); int32_t pos[2] = { x + dx, y + dy }; uint64_t rr = free_spot(G, room, pos);
-          uint64_t u = rr ? ((uint64_t (*)(uint64_t, uint64_t, int, int, int, int, int, int, uint64_t))(B + 0x7ce630))(G, rr, 1, cls, pos[0], pos[1], 1, 0, 0x10) : 0;
+          uint64_t u = rr ? ((uint64_t (*)(uint64_t, uint64_t, int, int, int, int, int, int, uint64_t))(B + DA(0x7ce630)))(G, rr, 1, cls, pos[0], pos[1], 1, 0, 0x10) : 0;
           LOG("DM_TEST_SPAWN：拍 %u 在 %d,%d（玩家 %d,%d）刷类号 %d → %s", t, pos[0], pos[1], x, y, cls, u ? "成" : "败"); } }
     if (!R.eligible) return;
     dm_door_label(B, G, DOOR_OBJ, "dmDoorBossRush", lv == LV_TOWN);
@@ -340,7 +341,7 @@ void dm_bossrush_tick(uint64_t G, uint64_t player, uint8_t *main_base) {
         else if (unit_xy(player, &px, &py) && unit_xy(du, &dx, &dy) && abs(px - dx) <= 4 && abs(py - dy) <= 4) {
             int to = back ? LV_TOWN : R.pend_door == R.door_summit ? LV_CHAMBER : R.stage < 5 ? LV_SUMMIT : LV_CHAMBER; R.pend_door = 0;
             if (R.done && !back) say("%s", dm_str(B, "dmBrDoneThisGame"));
-            else { LOG("首领连战：拍 %u 进门 → %d", t, to); R.tp_due = to != LV_TOWN;  ((void (*)(uint64_t, uint64_t, int, int))(B + 0x634000))(G, player, to, 11); return; } } }
+            else { LOG("首领连战：拍 %u 进门 → %d", t, to); R.tp_due = to != LV_TOWN;  ((void (*)(uint64_t, uint64_t, int, int))(B + DA(0x634000)))(G, player, to, 11); return; } } }
 
     // 擂台：门的落点（类型 11 = 传送门落点）就在关卡入口，旁边是出口砖与入口物件（120：出口砖 c79 (10057,12666)、物件 c564 (10057,12667)，
     // 离落点 6 格）。首领追过来站在入口上，手指点首领、按主攻击键都被判成点出口砖 / 物件（走过去交互），打不着——看着像「放不了技能」。
@@ -366,7 +367,7 @@ void dm_bossrush_tick(uint64_t G, uint64_t player, uint8_t *main_base) {
     // Test switch DM_TEST_BR_WARP132=<tick>: when the player is in town and the boss rush has not started or is already finished, at this tick enter 132 the way the original game's Throne → chamber door does (op 70, 0x755d38: 0x634000(game, player, 132, 11)),
     // to verify "in a run that does not enter the boss rush, the native Baal is there as usual"
     { static int at = -1; if (at < 0) { const char *e = getenv("DM_TEST_BR_WARP132"); at = e ? atoi(e) : 0; }
-      if (at > 0 && (R.done || (!R.stage && !R.nboss)) && lv == LV_TOWN && t >= (uint32_t)at) { at = 0; LOG("首领连战：测试 DM_TEST_BR_WARP132：拍 %u 照原版王座门进 132", t); ((void (*)(uint64_t, uint64_t, int, int))(B + 0x634000))(G, player, LV_CHAMBER, 11); return; } }
+      if (at > 0 && (R.done || (!R.stage && !R.nboss)) && lv == LV_TOWN && t >= (uint32_t)at) { at = 0; LOG("首领连战：测试 DM_TEST_BR_WARP132：拍 %u 照原版王座门进 132", t); ((void (*)(uint64_t, uint64_t, int, int))(B + DA(0x634000)))(G, player, LV_CHAMBER, 11); return; } }
     // 第 6–10 关在大殿里时强制地带，其余时候按真实时钟
     // Force the zone while stages 6–10 are in the chamber; the rest of the time follow the real clock
     static int tz_off = -1; if (tz_off < 0) { const char *e = getenv("DM_BOSSRUSH_TZ"); tz_off = e && e[0] == '0'; }   // 测试开关 DM_BOSSRUSH_TZ=0：不强制地带（对照局用） | test switch DM_BOSSRUSH_TZ=0: do not force the zone (for comparison runs)
@@ -383,7 +384,7 @@ void dm_bossrush_tick(uint64_t G, uint64_t player, uint8_t *main_base) {
     if (R.loot_at && (int32_t)(t - R.loot_at) >= 0) { R.loot_at = 0; int n1 = 0, n2 = 0, all = 0;   // 物品表 G+0x2e30（同 diag.c dm_diag_srv_item），码 0x570260，品质 = 数据块 +0，模式 3 = 在地上 | item table G+0x2e30 (same as diag.c dm_diag_srv_item), code 0x570260, quality = data block +0, mode 3 = on the ground
         for (int b = 0; b < 128; b++) for (uint64_t u = rd(G + 0x2e30 + 8 * b); u; u = rd(u + 0x158)) { uint64_t d = rd(u + 0x10);
             if (*(uint32_t *)(uintptr_t)u != 4 || *(uint32_t *)(uintptr_t)(u + 0xc) != 3 || !d) continue; all++; if (*(uint32_t *)(uintptr_t)d != 7) continue;
-            uint32_t c = ((uint32_t (*)(uint64_t))(B + 0x570260))(u); n1 += !memcmp(&c, "cm1 ", 4); n2 += !memcmp(&c, "cm2 ", 4); }
+            uint32_t c = ((uint32_t (*)(uint64_t))(B + DA(0x570260)))(u); n1 += !memcmp(&c, "cm1 ", 4); n2 += !memcmp(&c, "cm2 ", 4); }
         LOG("首领连战：拍 %u 本局地上物品 %d 件，其中暗金小型神符 %d 件、暗金大型神符 %d 件", t, all, n1, n2); }
     // 本关首领记账：每拍不论人在哪都看一遍。见到模式 0 / 12 = 死了，只认这一条；找不到（人离开后关卡房间卸掉，单位随之释放——
     // 原来「找不到 = 重刷」就是这条路：走门、回城卷轴离开 120 都会让首领从服务端单位表里消失，回来就满血重刷一只）不算死，人回到本关卡 2 秒后还找不到，
@@ -412,8 +413,8 @@ void dm_bossrush_tick(uint64_t G, uint64_t player, uint8_t *main_base) {
         for (int i = 0; i < R.nboss; i++) { if (R.boss_dead[i]) continue; uint64_t u = find_unit(G, 1, R.boss[i], 0);
             if (!u) { missing++; continue; } uint32_t md = *(uint32_t *)(uintptr_t)(u + 0xc);
             if (md == 0 || md == 12) { R.boss_dead[i] = 1; LOG("首领连战：拍 %u 第 %d 关类号 %d 死亡", t, R.stage + 1, k_stage[R.stage].cls[i]); continue; }
-            alive++; R.boss_hp[i] = ((int (*)(uint64_t, int, int))(B + 0x5b9290))(u, 6, 0); unit_xy(u, &R.boss_xy[0], &R.boss_xy[1]);
-            if (t % 125 == 0) LOG("首领连战：拍 %u 第 %d 关类号 %d 生命 %d/%d", t, R.stage + 1, k_stage[R.stage].cls[i], R.boss_hp[i] >> 8, ((int (*)(uint64_t, int, int))(B + 0x5b9290))(u, 7, 0) >> 8); }   // 每 5 秒一行：回归判「打得动」看它降 | one line every 5 seconds: regression judges "can be damaged" by watching it go down
+            alive++; R.boss_hp[i] = ((int (*)(uint64_t, int, int))(B + DA(0x5b9290)))(u, 6, 0); unit_xy(u, &R.boss_xy[0], &R.boss_xy[1]);
+            if (t % 125 == 0) LOG("首领连战：拍 %u 第 %d 关类号 %d 生命 %d/%d", t, R.stage + 1, k_stage[R.stage].cls[i], R.boss_hp[i] >> 8, ((int (*)(uint64_t, int, int))(B + DA(0x5b9290)))(u, 7, 0) >> 8); }   // 每 5 秒一行：回归判「打得动」看它降 | one line every 5 seconds: regression judges "can be damaged" by watching it go down
         if (!alive && !missing) {
             LOG("首领连战：拍 %u 第 %d 关打完", t, R.stage + 1); R.nboss = 0; R.stage++; R.next_at = t + 75;
             if (R.stage >= 11) R.loot_at = t + 50;   // 地狱第 11 / 12 关：2 秒后看地上有没有暗金小 / 大型神符（毁灭 / 地狱火炬），给回归核对 | Hell stages 11 / 12: after 2 seconds check whether there is a unique small / large charm (Annihilus / Hellfire Torch) on the ground, for regression to check against
@@ -423,9 +424,9 @@ void dm_bossrush_tick(uint64_t G, uint64_t player, uint8_t *main_base) {
         if (missing && lv == k_stage[R.stage].lv && t - R.in_since >= 50) for (int i = 0; i < R.nboss; i++) {
             if (R.boss_dead[i] || find_unit(G, 1, R.boss[i], 0)) continue;
             int32_t pos[2] = {R.spawn_xy[i][0], R.spawn_xy[i][1]}; uint64_t rs = room_at(level_of(player), pos[0], pos[1]), rr = rs ? free_spot(G, rs, pos) : 0;
-            uint64_t u = rr ? ((uint64_t (*)(uint64_t, uint64_t, int, int, int, int, int, int, uint64_t))(B + 0x7ce630))(G, rr, 1, k_stage[R.stage].cls[i], pos[0], pos[1], 1, 0, 0x10) : 0;
+            uint64_t u = rr ? ((uint64_t (*)(uint64_t, uint64_t, int, int, int, int, int, int, uint64_t))(B + DA(0x7ce630)))(G, rr, 1, k_stage[R.stage].cls[i], pos[0], pos[1], 1, 0, 0x10) : 0;
             if (!u) continue;
-            if (R.boss_hp[i] > 0) ((void (*)(uint64_t, int, int, int))(B + 0x5bc1f0))(u, 6, R.boss_hp[i], 0);
+            if (R.boss_hp[i] > 0) ((void (*)(uint64_t, int, int, int))(B + DA(0x5bc1f0)))(u, 6, R.boss_hp[i], 0);
             LOG("首领连战：拍 %u 第 %d 关类号 %d 不在单位表里（人离开过关卡），按原刷点接回：生命 %d → 新单位 id %u", t, R.stage + 1, k_stage[R.stage].cls[i], R.boss_hp[i] >> 8, *(uint32_t *)(uintptr_t)(u + 8));
             R.boss[i] = *(uint32_t *)(uintptr_t)(u + 8); }
         return; }
@@ -446,10 +447,10 @@ void dm_bossrush_tick(uint64_t G, uint64_t player, uint8_t *main_base) {
         int32_t pos[2] = {ax + (int)(10 * vx / vl + rx) + (int)(6 * (i - (k_stage[R.stage].n - 1) / 2.0) * -vy / vl), ay + (int)(10 * vy / vl + ry) + (int)(6 * (i - (k_stage[R.stage].n - 1) / 2.0) * vx / vl)};
         uint64_t rs = room_at(lvp, pos[0], pos[1]); if (!rs) { rs = room; pos[0] = px + 8; pos[1] = py; }
         uint64_t rr = free_spot(G, rs, pos);
-        uint64_t u = rr ? ((uint64_t (*)(uint64_t, uint64_t, int, int, int, int, int, int, uint64_t))(B + 0x7ce630))(G, rr, 1, k_stage[R.stage].cls[i], pos[0], pos[1], 1, 0, 0x10) : 0;
+        uint64_t u = rr ? ((uint64_t (*)(uint64_t, uint64_t, int, int, int, int, int, int, uint64_t))(B + DA(0x7ce630)))(G, rr, 1, k_stage[R.stage].cls[i], pos[0], pos[1], 1, 0, 0x10) : 0;
         if (u) { int k = R.nboss++; R.boss[k] = *(uint32_t *)(uintptr_t)(u + 8); R.boss_dead[k] = 0; R.boss_hp[k] = 0; R.spawn_xy[k][0] = pos[0]; R.spawn_xy[k][1] = pos[1]; }
         LOG("首领连战：拍 %u 第 %d 关刷类号 %d 在 %d,%d → %s（等级 %d）", t, R.stage + 1, k_stage[R.stage].cls[i], pos[0], pos[1], u ? "成功" : "失败",
-            u ? ((int (*)(uint64_t, int, int))(B + 0x5b9290))(u, 12, 0) : 0); }
+            u ? ((int (*)(uint64_t, int, int))(B + DA(0x5b9290)))(u, 12, 0) : 0); }
     if (!R.nboss) { R.next_at = t + 25; return; }
     char st[160]; snprintf(st, sizeof st, dm_str(B, "dmBrStage"), R.stage + 1, R.total, dm_str(B, k_stage[R.stage].name), R.stage >= 5 && R.stage < 10 ? dm_str(B, "dmBrTerror") : "");
     say("%s", st);

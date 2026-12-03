@@ -13,6 +13,7 @@
 // (main+0xadc434, 325 call sites; observation gate 14, x0 = widget, source text at +0x88 / length +0x90, the original function then re-lays out from +0x88): rewrite the source text by the table.
 // With the annotation switch off the overlay has no such table, the gate returns immediately, and all text boxes stay as is. Fires only on the game main thread (UI thread).
 #include "hle.h"
+#include "dm_port.h"
 #include "dm.h"
 #include "dm_textbox_core.h"
 #include <stdlib.h>
@@ -46,7 +47,7 @@ static void tb_obs(const uint64_t *regs) {
           if (i == ns && ns < 64) { seen[ns++] = nm; LOG("文字框颜色码：带码的文字框「%s」→ %s", nm ? nm : "?", handles ? "认颜色码，不动" : k ? "按表改写" : "不认颜色码但不在表里（原版自带的串），不动"); } } }
     if (k) { static int lg = -1; if (lg < 0) lg = getenv("DM_TEXTBOX_LOG") != NULL;   // 测试开关 DM_TEXTBOX_LOG=1：每次替换记一行（前 200 次） | Test switch DM_TEXTBOX_LOG=1: log one line per replacement (first 200)
         if (lg && g_hits < 200) { const char *nm = *(const char **)(uintptr_t)(w + 8); LOG("文字框颜色码：%s 控件「%s」→「%s」", k == 1 ? "整串" : "子串", nm ? nm : "?", o); }
-        g_hits++; ((void *(*)(uint64_t, const char *, uint64_t))(g_b + 0x136e5c))(w + 0x88, o, on); free(o); }   // 同 dm_update.c set_text 的赋值 | Same assignment as set_text in dm_update.c
+        g_hits++; ((void *(*)(uint64_t, const char *, uint64_t))(g_b + DA(0x136e5c)))(w + 0x88, o, on); free(o); }   // 同 dm_update.c set_text 的赋值 | Same assignment as set_text in dm_update.c
     uint64_t dt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0; g_ns += dt; if (dt > g_max_ns) g_max_ns = dt;
     static uint64_t last; static int stat = -1; if (stat < 0) stat = getenv("DM_TEXTBOX_STAT") != NULL;   // 测试开关 DM_TEXTBOX_STAT=1：每 10 秒记一行门的次数与耗时 | Test switch DM_TEXTBOX_STAT=1: log one line of gate hit count and time spent every 10 seconds
     if (stat && t0 - last > 10000000000ull) { last = t0; double sec = (t0 - g_t0) / 1e9;

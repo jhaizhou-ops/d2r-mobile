@@ -24,6 +24,14 @@ def header(out_dir, mod):
         k, v = line[1:].split(); h[k] = int(v, 0)      # 0x 开头为偏移，十进制为槽号 | A 0x prefix means an offset, decimal means a slot number
     return h
 
+def translator(out_dir):
+    """产物目录 → 1.0.34 main 偏移到该产物游戏版本的换算（按 main.cuts.tsv 的构建号；dm/tools/port_addr.py）
+    | build output dir -> translation of 1.0.34 main offsets to that output's game version (by the build id in main.cuts.tsv)"""
+    import os, sys
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools')); import port_addr
+    bid = next(l.split()[-1] for l in open(f'{out_dir}/main.cuts.tsv') if l.startswith('# BUILD_ID'))
+    return port_addr.translator(bid)
+
 def mod0(img):
     m0 = struct.unpack_from('<I', img, 4)[0]
     assert img[m0:m0 + 4] == b'MOD0'

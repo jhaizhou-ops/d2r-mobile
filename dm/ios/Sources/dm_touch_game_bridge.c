@@ -1,4 +1,5 @@
 #include "dm_touch_game_state.h"
+#include "dm_port.h"
 #include "dm_touch_game_identity.h"
 #include "../../host/dm.h"
 enum { OBS_BINDING_GETTER=6, MAPPING_OFFSET=0x2d13cbc, BINDING_OFFSET=0x2d5f0c0 };
@@ -38,7 +39,7 @@ int dm_touch_game_hide_own_glyph(uint64_t widget) {
             static unsigned char object[0xc91];uint64_t vt=0;uint32_t slot=UINT32_MAX;
             if(widget<=UINT64_MAX-0xc90 && dm_tg_vm_read(widget,object,sizeof object)) {
                 memcpy(&vt,object,8);memcpy(&slot,object+0xb18,4);
-                if(vt==(uint64_t)m->base+0x208a5f8 && slot==i && !object[0xc90])match=1;
+                if(vt==(uint64_t)m->base+DA(0x208a5f8) && slot==i && !object[0xc90])match=1;
             }
             break;
         }
@@ -69,13 +70,13 @@ static int skill_live(const unsigned char *b,uint32_t id,int32_t item) {
     default: break;
     }
     if(id==UINT32_MAX || id==359 || id==219 || id==220)return 1;   /* 空位、回城卷轴 / 书（原版取槽时自己换号，按数量判）不归这里 | Empty slots and town portal scrolls / tomes (the original game swaps the number itself when fetching the slot, judged by quantity) are not handled here */
-    uint64_t pl=((uint64_t(*)(uint32_t))(b+0x45f9d0))(*(const uint32_t*)(b+0x2d20e4c)); if(!pl)return 1;
+    uint64_t pl=((uint64_t(*)(uint32_t))(b+DA(0x45f9d0)))(*(const uint32_t*)(b+DA(0x2d20e4c))); if(!pl)return 1;
     uint8_t ver=*(uint8_t*)(pl+0x1bd); if(ver<1 || ver>3)return 1;
     uint64_t l=*(uint64_t*)(pl+0x100),n=l?*(uint64_t*)l:0;
     for(int k=0;n && k<1024;k++,n=*(uint64_t*)(n+8)) { uint64_t r=*(uint64_t*)n;
         if(!r || *(int16_t*)r!=(int16_t)id || *(int32_t*)(n+0x44)!=item)continue;
-        int lv=*(int32_t*)(n+0x38); if(item==-1)lv+=((int(*)(uint64_t,uint64_t,int))(b+0x5b1710))(pl,n,0);
-        int cap=**(int32_t**)(*(uint64_t*)(b+0x2d64a18+(uint64_t)ver*16)+0x1500); if(lv<0)lv=0; if(lv>cap)lv=cap;
+        int lv=*(int32_t*)(n+0x38); if(item==-1)lv+=((int(*)(uint64_t,uint64_t,int))(b+DA(0x5b1710)))(pl,n,0);
+        int cap=**(int32_t**)(*(uint64_t*)(b+DA(0x2d64a18)+(uint64_t)ver*16)+0x1500); if(lv<0)lv=0; if(lv>cap)lv=cap;
         return lv>0; }
     /* 战争召唤这类（物品 -1）：换手那组给 = 按下会先换武器再放，照常显示 | Call to Arms style (item -1): granted by the swap set = a press swaps weapons first, shown as usual */
     { int dm_swapskill_equipped(int32_t),dm_swapskill_offhand_gives(int); return item!=-1 ? dm_swapskill_equipped(item) : dm_swapskill_offhand_gives((int)id); }   /* 副手组技能：物品还穿在换手那组上 = 按下会先换武器再放（dm_actions.c），照常显示、角标「II」 | Off-hand set skill: the item is still worn on the weapon-swap set = pressing will swap weapons first and then cast (dm_actions.c); shown as usual, with corner badge "II" */
@@ -83,7 +84,7 @@ static int skill_live(const unsigned char *b,uint32_t id,int32_t item) {
 static void binding_getter(const uint64_t *regs) {
     const module_t *m=main_module;
     dg[0]++; diag_tick();
-    if(!m || !regs || regs[10]!=(uint64_t)(m->base+BINDING_OFFSET) || regs[8]%DM_TG_STRIDE){dg[1]++;return;}
+    if(!m || !regs || regs[10]!=(uint64_t)(m->base+DA(BINDING_OFFSET)) || regs[8]%DM_TG_STRIDE){dg[1]++;return;}
     uint64_t effective=regs[8]/DM_TG_STRIDE;
     uint32_t input_slot=(uint32_t)regs[19]; // PRE-ldr原getter arg，不是ID。 | PRE-ldr arg of the original getter, not an ID.
     if(input_slot>=DM_TG_SLOTS || effective>=28 || effective<input_slot){dg[2]++;return;}
@@ -95,7 +96,7 @@ static void binding_getter(const uint64_t *regs) {
     /* 绑着但玩家现在没有的技能（位 = 槽）。要调游戏函数，放在取锁之前；只随换装备变，每组 0.2 秒查一次 | Skills that are bound but the player does not currently have (bit = slot). This calls a game function, so it is placed before taking the lock; it only changes with gear, checked once per 0.2 s per bank */
     static unsigned dead_c[2]; static uint64_t dead_at[2]; uint64_t tn=now_ns(); int bk=selected_bank!=0;
     unsigned dead=dead_c[bk]; int recheck=live_check && tn-dead_at[bk]>=200000000ull; if(recheck) { dead=0; dead_at[bk]=tn; }
-    for(int i=0;recheck && i<DM_TG_SLOTS;i++) { uint32_t id;int32_t item;const unsigned char *e=(const unsigned char*)m->base+BINDING_OFFSET+(selected_bank+i)*DM_TG_STRIDE;memcpy(&id,e,4);memcpy(&item,e+4,4);
+    for(int i=0;recheck && i<DM_TG_SLOTS;i++) { uint32_t id;int32_t item;const unsigned char *e=(const unsigned char*)m->base+DA(BINDING_OFFSET)+(selected_bank+i)*DM_TG_STRIDE;memcpy(&id,e,4);memcpy(&item,e+4,4);
         static uint32_t gone[32]; int live=skill_live((const unsigned char*)m->base,id,item); if(!live)dead|=1u<<i;
         if(gone[selected_bank+i]!=(live?UINT32_MAX:id)) { gone[selected_bank+i]=live?UINT32_MAX:id; if(!live)LOG("技能钮：槽 %d 绑的技能 %u（物品 %d）玩家现在没有，按空位显示",(int)selected_bank+i,id,item); else LOG("技能钮：槽 %d 的技能回来了，照常显示",(int)selected_bank+i); } }
     if(recheck) dead_c[bk]=dead;
@@ -116,9 +117,9 @@ static void binding_getter(const uint64_t *regs) {
 #endif
     if(scope==DM_TG_IDENTITY_UNCONFIRMED) {dg[5]++;if(dm_tg_identity_reason>=0&&dm_tg_identity_reason<8)dg_id[dm_tg_identity_reason]++;pthread_mutex_unlock(&lock);return;} // cache/unknown/readFail全IGNORE，不清HUD快照/不续时。 | cache/unknown/readFail are all IGNORE; do not clear the HUD snapshot / do not extend the time.
     unsigned char mapping[72],bindings[DM_TG_SLOTS*DM_TG_STRIDE]={0};
-    memcpy(mapping,m->base+MAPPING_OFFSET,sizeof mapping);
-    for(int i=0;i<DM_TG_SLOTS;i++)memcpy(bindings+i*DM_TG_STRIDE,m->base+BINDING_OFFSET+(selected_bank+i)*DM_TG_STRIDE,4);
-    uint32_t observed_id;memcpy(&observed_id,m->base+BINDING_OFFSET+regs[8],4);
+    memcpy(mapping,m->base+DA(MAPPING_OFFSET),sizeof mapping);
+    for(int i=0;i<DM_TG_SLOTS;i++)memcpy(bindings+i*DM_TG_STRIDE,m->base+DA(BINDING_OFFSET)+(selected_bank+i)*DM_TG_STRIDE,4);
+    uint32_t observed_id;memcpy(&observed_id,m->base+DA(BINDING_OFFSET)+regs[8],4);
     dm_tg_snapshot s;
     dm_tg_parse(&s,mapping,sizeof mapping,bindings,sizeof bindings,(int)selected_bank,(int)input_slot,(int)effective,observed_id,now_ns());
     for(int i=0;i<DM_TG_SLOTS;i++)if(s.valid && (dead>>i&1) && !(s.portal.valid && s.portal.slot==i))s.raw_skill_id[i]=UINT32_MAX;
@@ -133,6 +134,6 @@ int dm_touch_game_attach(void) {
     pthread_mutex_unlock(&lock);
     if(!supported)return 0;
     if(g_nmod<1 || strcmp(g_mod[0].name,"main") || !g_mod[0].base ||
-       g_mod[0].size<BINDING_OFFSET+32*DM_TG_STRIDE || g_mod[0].size<MAPPING_OFFSET+72)return 0;
+       g_mod[0].size<DA(BINDING_OFFSET)+32*DM_TG_STRIDE || g_mod[0].size<DA(MAPPING_OFFSET)+72)return 0;
     main_module=&g_mod[0];gate_obs_set(OBS_BINDING_GETTER,binding_getter);return 1;
 }

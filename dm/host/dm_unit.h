@@ -11,6 +11,7 @@
 #ifndef DM_UNIT_H
 #define DM_UNIT_H
 #include <stdint.h>
+#include "dm_port.h"
 static inline uint64_t dm_unit_rd64(uint64_t a) { return a ? *(volatile uint64_t *)(uintptr_t)a : 0; }
 // 关卡结构指针；任何一步为空返回 0
 // Level struct pointer; returns 0 if any step is NULL
@@ -39,6 +40,6 @@ static inline uint64_t dm_level_rooms(uint64_t lv) { return lv ? dm_unit_rd64(lv
 // A room of 0 (the target room is not loaded / not in this map) returns 0 directly without taking chances
 static inline int dm_teleport(const uint8_t *main_base, uint64_t G, uint64_t unit, uint64_t room, int x, int y) {
     if (!main_base || !G || !unit || !room) return 0;
-    return ((int (*)(uint64_t, uint64_t, uint64_t, int, int, int, int))(uintptr_t)(main_base + 0x7cc530))(G, unit, room, x, y, 0, 0);
+    return ((int (*)(uint64_t, uint64_t, uint64_t, int, int, int, int))(uintptr_t)(main_base + DA(0x7cc530)))(G, unit, room, x, y, 0, 0);
 }
 #endif

@@ -15,6 +15,7 @@
 // The character name field in the save is UTF-8 to begin with (reference save 「法师」(Sorceress)), and the file name uses the name directly. The length limit is counted in bytes: 3 bytes per Chinese character, at most 5. Online, names are judged by the server and are out of scope here.
 // Addresses are all offsets in the original 3.3.94012 image; function boundaries are taken from eh_frame (0x7fe8a8–0x7feeec are two adjacent functions, 0x807fd8–0x809d60).
 #include "hle.h"
+#include "dm_port.h"
 #include "dm.h"
 
 static uintptr_t main_base(void) {
@@ -27,8 +28,8 @@ HLE_FORCE("isalpha", "离线角色名放行非 ASCII：只对角色名三处校�
     if ((unsigned)((c | 0x20) - 'a') < 26) return 1;
     if (c >= 0x80 || c < 0) {
         uintptr_t off = (uintptr_t)__builtin_return_address(0) - main_base();
-        if ((off >= 0x7fe8a8 && off < 0x7feeec) || (off >= 0x807fd8 && off < 0x809d60) ||
-            (off >= 0x6f0c70 && off < 0x6f1220) || (off >= 0x6fe640 && off < 0x702e40)) return 1;   // 后两段是局内服务端一侧对存档里角色名的校验（进局时不过就报致命错误退回前端；按调用点实测补上） | The last two ranges are the in-run server-side validation of the character name in the save (failing it on joining a run reports a fatal error and returns to the front end; added from measured call sites)
+        if ((off >= DA(0x7fe8a8) && off < DA(0x7feeec)) || (off >= DA(0x807fd8) && off < DA(0x809d60)) ||
+            (off >= DA(0x6f0c70) && off < DA(0x6f1220)) || (off >= DA(0x6fe640) && off < DA(0x702e40))) return 1;   // 后两段是局内服务端一侧对存档里角色名的校验（进局时不过就报致命错误退回前端；按调用点实测补上） | The last two ranges are the in-run server-side validation of the character name in the save (failing it on joining a run reports a fatal error and returns to the front end; added from measured call sites)
     }
     return 0;
 }
@@ -40,7 +41,7 @@ HLE_FORCE("isalpha", "离线角色名放行非 ASCII：只对角色名三处校�
 int dm_charname_unfilter(void) {
     uintptr_t b = main_base(); if (!b) return 0;
     uint64_t *fn = (uint64_t *)(b + 0x3213dd8);
-    if (fn[0] == 1 || fn[1] != b + 0xe09190) return 0;
+    if (fn[0] == 1 || fn[1] != b + DA(0xe09190)) return 0;
     fn[0] = 1; return 1;
 }
 

@@ -1,7 +1,7 @@
 #!/bin/bash
 # 从你自己的游戏包里取出本项目要的两部分（更新后的程序文件与资源），放进工作区。
 # 用法：extract_game.sh <游戏包 .xci 或 .nsp> [<游戏包> …] <prod.keys>
-#   游戏包：你自己导出的《暗黑破坏神 II：狱火重生》Switch 版，本体与 3.3.94012 的更新都要有：可以在同一个包里（.xci 常见的「1G+1U」），
+#   游戏包：你自己导出的《暗黑破坏神 II：狱火重生》Switch 版，本体与 1.0.34.0 或 1.0.35.0 的更新都要有（给了几个更新时取支持的最新一版）：可以在同一个包里（.xci 常见的「1G+1U」），
 #   也可以分开给（本体一个 .nsp、更新一个 .nsp）。eShop 格式的 .nsp 里带的票据（.tik）会自动取出标题密钥，不用另备 title.keys。
 #   prod.keys：从你自己的主机导出的密钥文件，放最后。都只在本机读，不拷贝、不上传。
 # 产物：$DM_ROOT/data/switch/3.3.94012/Update/{ExeFS,RomFS}（DM_ROOT 缺省 ~/dm-work）。已有这个目录时不覆盖。
@@ -9,7 +9,7 @@
 #   放进 PATH，或用 HACTOOL=<路径> 指给本脚本。磁盘要留出约 20 GB（中间文件 9 GB，做完自动删）。
 # Extract the two parts this project needs (the updated program files and the assets) from your own copy of the game and put them into the workspace.
 # Usage: extract_game.sh <game dump .xci or .nsp> [<game dump> ...] <prod.keys>
-#   Game dump: your own dump of the Switch version of Diablo II: Resurrected; it must contain both the base game and the 3.3.94012 update, either in one package
+#   Game dump: your own dump of the Switch version of Diablo II: Resurrected; it must contain both the base game and the 1.0.34.0 or 1.0.35.0 update (with several updates the newest supported one is used), either in one package
 #   (the common "1G+1U" form for .xci) or as separate packages (one .nsp for the base game, one for the update). Title keys are taken from the tickets (.tik) in eShop-style .nsp files; no title.keys needed.
 #   prod.keys: the key file dumped from your own console, given last. Everything is only read on this machine; nothing is copied or uploaded.
 # Output: $DM_ROOT/data/switch/3.3.94012/Update/{ExeFS,RomFS} (DM_ROOT defaults to ~/dm-work). An existing directory is not overwritten.
@@ -81,33 +81,48 @@ done
 # 更新的程序内容报的也是本体的程序号；区别是它的资源段是「补丁」格式（BKTR），要叠在本体上才读得出
 # Find the program content of the base game and of the update: identify them by the type and program id each content file reports, not by file name.
 # The update's program content also reports the base game's program id; the difference is that its asset section is in "patch" format (BKTR) and can only be read when layered on top of the base game
-BASE=; UPD=; NERR=
+BASE=; UPD=; UPDS=; NERR=
 for f in "$T"/nca/*.nca; do
   case "$f" in *.cnmt.nca) continue;; esac
   info=$(ht -t nca "$f" 2>&1) || { [ -n "$NERR" ] || { echo "$info" > "$T/nca_err.log"; NERR=$(hterr "$T/nca_err.log"); }; }   # 记下第一个读不开的内容文件的报错 | keep the error of the first content file that cannot be read
   echo "$info" | grep -q "Content Type: *Program" || continue
   echo "$info" | grep -q "^Title ID: *0100726014352000" || continue
-  if echo "$info" | grep -q "BKTR"; then UPD=$f; else BASE=$f; fi
+  if echo "$info" | grep -q "BKTR"; then UPDS="$UPDS $f"; else BASE=$f; fi
 done
+# 已适配的版本（主程序 sha256 → 版本号）；包里有几个更新就先各拆程序文件认一遍，取已适配里最新的一版（不按文件名、不按先后）
+# Supported versions (main sha256 -> version); with several updates in the packages, extract each one's program files first and take the newest supported one
+SUP="bfe6f4d733ca56b9ca52fdda108f33284337b63d8490d166acc06d63aa2b4b5a 1.0.35.0
+55fd909bb7230b002357e5b0d8499c11f06888f345c49e69eb4734df44a27d0e 1.0.34.0"
+UPD=; VER=; SEEN=
+for u in $UPDS; do
+  [ -n "$BASE" ] || break
+  rm -rf "$T/exe"; ht -t nca --basenca="$BASE" --exefsdir="$T/exe" "$u" > "$T/exe.log" 2>&1 || continue
+  h=$(shasum -a 256 "$T/exe/main" 2> /dev/null | cut -c1-64); v=$(echo "$SUP" | awk -v h="$h" '$1 == h { print $2 }')
+  SEEN="$SEEN ${v:-不认识的版本 | unsupported}"
+  if [ -n "$v" ] && { [ -z "$VER" ] || [ "$v" \> "$VER" ]; }; then UPD=$u; VER=$v; fi
+done
+[ -n "$UPDS" ] && [ -z "$UPD" ] && [ -n "$BASE" ] && die "游戏包里的更新都不是已适配的版本（找到：${SEEN# }）：本项目支持 1.0.34.0 与 1.0.35.0 | none of the updates is a supported version (found: ${SEEN# }); supported: 1.0.34.0 and 1.0.35.0"
+[ -z "$VER" ] || say "用 $VER 的更新（包里的更新：${SEEN# }） | using the $VER update (updates in the packages: ${SEEN# })"
 [ -n "$BASE" ] || die "游戏包里没找到这个游戏的本体（本体与更新分开的话，两个包都要给） | the base game is not in the game package (if base game and update are separate packages, give both)${NERR:+；hactool 读内容文件时报错 | hactool error while reading the content files: $NERR}"
-[ -n "$UPD" ] || die "游戏包里没有更新：本项目要 3.3.94012 的更新，只有本体不行（更新是单独的包的话，一起给上） | the package has no update: this project needs the 3.3.94012 update, the base game alone is not enough (if the update is a separate package, give it too)"
+[ -n "$UPDS" ] || die "游戏包里没有更新：本项目要 1.0.34.0 或 1.0.35.0 的更新，只有本体不行（更新是单独的包的话，一起给上） | the package has no update: this project needs the 1.0.34.0 or 1.0.35.0 update, the base game alone is not enough (if the update is a separate package, give it too)"
 
 say "取程序文件与资源（约 9 GB） | extracting the program files and the assets (about 9 GB)"
 mkdir -p "$OUT.part" || die "建不了 | cannot create $OUT.part"
 ht -t nca --basenca="$BASE" --exefsdir="$OUT.part/ExeFS" --romfsdir="$OUT.part/RomFS" "$UPD" > "$T/extract.log" 2>&1 || { rm -rf "$OUT.part"; die "更新内容取不出来 | cannot extract the update content: $(hterr "$T/extract.log")"; }
 
-# 版本核对：三个程序文件的校验值必须是 3.3.94012 的
-# Version check: the checksums of the three program files must be those of 3.3.94012
+# 版本核对：主程序须是已适配的版本之一，sdk / subsdk0 两版相同
+# Version check: main must be one of the supported versions; sdk / subsdk0 are the same in both
 ok=1
+got=$(shasum -a 256 "$OUT.part/ExeFS/main" 2> /dev/null | cut -c1-64); v=$(echo "$SUP" | awk -v h="$got" '$1 == h { print $2 }')
+if [ -n "$v" ]; then echo "  ✓ main（$v）"; else echo "  ✗ main 不是已适配的版本 | is not a supported version (${got:-文件不在 | file missing})"; ok=0; fi
 while read -r want name; do
   got=$(shasum -a 256 "$OUT.part/ExeFS/$name" 2> /dev/null | cut -c1-64)
-  if [ "$got" = "$want" ]; then echo "  ✓ $name"; else echo "  ✗ $name 不是 3.3.94012 的 | is not the 3.3.94012 one (${got:-文件不在 | file missing})"; ok=0; fi
+  if [ "$got" = "$want" ]; then echo "  ✓ $name"; else echo "  ✗ $name 不对 | does not match (${got:-文件不在 | file missing})"; ok=0; fi
 done <<SUMS
-55fd909bb7230b002357e5b0d8499c11f06888f345c49e69eb4734df44a27d0e main
 1c9f198a91c0bcfee5cf8f5b53fb941895e91334dfb766ce79fc68576797f017 sdk
 67a38fcf89cd13e040a021eb3d157072f38ebf6680a907874c35c7b231b5d4e2 subsdk0
 SUMS
 [ -f "$OUT.part/RomFS/data/build_manifest.psv" ] || { echo "  ✗ 资源里没有 | the assets have no data/build_manifest.psv"; ok=0; }
-[ "$ok" = 1 ] || { rm -rf "$OUT.part"; die "版本不对：游戏包里的更新不是 3.3.94012 | wrong version: the update in the game packages is not 3.3.94012"; }
+[ "$ok" = 1 ] || { rm -rf "$OUT.part"; die "版本不对：游戏包里的更新不是 1.0.34.0 / 1.0.35.0 | wrong version: the update in the game packages is not 1.0.34.0 / 1.0.35.0"; }
 mv "$OUT.part" "$OUT" || die "改名到 $OUT 没成 | renaming to $OUT failed"
 say "好了：${OUT}。接着在仓库根目录运行 ./setup.sh | done: ${OUT}. Next, run ./setup.sh in the repository root"

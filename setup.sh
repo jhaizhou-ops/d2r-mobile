@@ -81,12 +81,20 @@ fi
 
 say "$(m "三、游戏文件（${GAME}）" "3. Game files ($GAME)")"
 gf=0
+# 已适配的版本：主程序认两个校验值（1.0.34.0 / 1.0.35.0），sdk / subsdk0 两版相同 | supported versions: two main checksums, sdk / subsdk0 the same
+if [ ! -f "$GAME/ExeFS/main" ]; then echo "  ✗ $(m "缺 ExeFS/main" "ExeFS/main is missing")"; gf=$((gf+1))
+else
+  case "$(shasum -a 256 "$GAME/ExeFS/main" | cut -c1-64)" in
+    55fd909bb7230b002357e5b0d8499c11f06888f345c49e69eb4734df44a27d0e) ok "ExeFS/main（1.0.34.0）";;
+    bfe6f4d733ca56b9ca52fdda108f33284337b63d8490d166acc06d63aa2b4b5a) ok "ExeFS/main（1.0.35.0）";;
+    *) echo "  ✗ $(m "ExeFS/main 不是已适配的版本（1.0.34.0 / 1.0.35.0）" "ExeFS/main is not a supported version (1.0.34.0 / 1.0.35.0)")"; gf=$((gf+1));;
+  esac
+fi
 while read -r want name; do
   if [ ! -f "$GAME/ExeFS/$name" ]; then echo "  ✗ $(m "缺 ExeFS/$name" "ExeFS/$name is missing")"; gf=$((gf+1))
-  elif [ "$(shasum -a 256 "$GAME/ExeFS/$name" | cut -c1-64)" = "$want" ]; then ok "ExeFS/${name}（3.3.94012）"
-  else echo "  ✗ $(m "ExeFS/$name 不是 3.3.94012 这一版的" "ExeFS/$name is not from version 3.3.94012")"; gf=$((gf+1)); fi
+  elif [ "$(shasum -a 256 "$GAME/ExeFS/$name" | cut -c1-64)" = "$want" ]; then ok "ExeFS/${name}"
+  else echo "  ✗ $(m "ExeFS/$name 不是已适配的版本" "ExeFS/$name is not from a supported version")"; gf=$((gf+1)); fi
 done <<SUMS
-55fd909bb7230b002357e5b0d8499c11f06888f345c49e69eb4734df44a27d0e main
 1c9f198a91c0bcfee5cf8f5b53fb941895e91334dfb766ce79fc68576797f017 sdk
 67a38fcf89cd13e040a021eb3d157072f38ebf6680a907874c35c7b231b5d4e2 subsdk0
 SUMS

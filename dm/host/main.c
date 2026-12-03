@@ -1,6 +1,7 @@
 // 引导：装模块后，照 SDK 里 nn::init::Start（sdk+0x2b0470）的真实顺序初始化 SDK 运行时，再进 nnMain。
 // Bootstrap: after loading the modules, initialize the SDK runtime in the real order of nn::init::Start (sdk+0x2b0470) in the SDK, then enter nnMain.
 #include "dm.h"
+#include "dm_port.h"
 #include "front.h"
 #include <stdatomic.h>
 #ifdef __APPLE__
@@ -30,7 +31,7 @@ static void save_throttle_patch(void) {
     module_t *m = NULL;
     for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) m = &g_mod[i];
     if (!m) return;
-    int32_t *p = (int32_t *)(m->base + 0x20cefa8);
+    int32_t *p = (int32_t *)(m->base + DA(0x20cefa8));
     if (*p != 30) { LOG("【红】存档落盘节流：main+0x20cefa8 原值 %d ≠ 30（构建号不符？），不改", *p); return; }
     if (sec == 30) return;
     *p = sec < 1 ? 1 : sec;
@@ -48,7 +49,7 @@ static void game_seed_maybe(void) {
     module_t *m = NULL;
     for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) m = &g_mod[i];
     if (!m) die("DM_GAME_SEED：没有 main 模块");
-    uint32_t *p = (uint32_t *)(m->base + 0x20a0074);
+    uint32_t *p = (uint32_t *)(m->base + DA(0x20a0074));
     if (*p != 0xffffffffu) die("DM_GAME_SEED：main+0x20a0074 原值 %#x ≠ 0xffffffff（构建号不符？）", *p);
     *p = (uint32_t)strtoull(v, NULL, 0);
     LOG("DM_GAME_SEED：main+0x20a0074 ← %#x", *p);

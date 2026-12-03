@@ -1,4 +1,5 @@
 #include "dm_touch_game_identity.h"
+#include "dm_port.h"
 #include <string.h>
 #if defined(__APPLE__) || defined(__ANDROID__) || defined(__OHOS__)
 #include <mach/mach.h>
@@ -31,13 +32,13 @@ int dm_tg_hud_identity(dm_tg_hud_cohort *c,const uint64_t *regs,uint64_t base,in
     if(c->world_epoch!=world)dm_tg_hud_reset(c,world);
     uint32_t arg=(uint32_t)regs[19];
     dm_tg_identity_reason=3;
-    if(!game || !world || arg>=12 || base>UINT64_MAX-0x3e2f74)return DM_TG_IDENTITY_UNCONFIRMED;
+    if(!game || !world || arg>=12 || base>UINT64_MAX-DA(0x3e2f74))return DM_TG_IDENTITY_UNCONFIRMED;
     dm_tg_identity_reason=4;
     /* 原Get栈帧一次读完：fp-8=调用者x19（widget）、fp=上一帧fp、fp+8=savedLR；三者同在原Get序言刚写下的0x30字节帧里。 | Read the original Get's stack frame in one go: fp-8 = caller's x19 (widget), fp = previous frame's fp, fp+8 = savedLR; all three are in the 0x30-byte frame the original Get's prologue has just written. */
     uint64_t fp=regs[29],frame[3]={0},lr=0,widget=0;
     if(fp<8 || fp>UINT64_MAX-16 || !read_fn(fp-8,frame,sizeof frame))return DM_TG_IDENTITY_UNCONFIRMED;
     widget=frame[0];lr=frame[2];dm_tg_identity_lr=lr-base;
-    if(lr!=base+0x3e2f74 || !widget || widget>UINT64_MAX-0xc90)return DM_TG_IDENTITY_UNCONFIRMED;
+    if(lr!=base+DA(0x3e2f74) || !widget || widget>UINT64_MAX-0xc90)return DM_TG_IDENTITY_UNCONFIRMED;
     /* widget的enum（+b18）与alwaysGetAlt（+c90）同一对象内，一次读[+b18,+c91)。 | The widget's enum (+b18) and alwaysGetAlt (+c90) are inside the same object; read [+b18,+c91) in one go. */
     uint32_t slot=UINT32_MAX;unsigned char always_alt=255;static unsigned char span[0xc91-0xb18]; /* 调用方（bridge 的门回调）持锁；不占客体线程的栈 | The caller (bridge's gate callback) holds the lock; does not use the guest thread's stack */ dm_tg_identity_reason=5;
     if(read_fn(widget+0xb18,span,sizeof span)){memcpy(&slot,span,4);always_alt=span[0xc90-0xb18];}

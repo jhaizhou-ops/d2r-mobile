@@ -13,6 +13,7 @@
 // Here we supply that press: on seeing TextInputModal open, at the next controller poll (main thread, not inside the message delivery stack) call 0xac5bb8 directly and set [UI root+0xb8] = 1 as 0xac8bd8 does.
 // Numeric boxes (NumericInputTextBoxWidget, vtable main+0x20b91c0) use the numeric keyboard: upper limit [box+0x12e0], lower limit [box+0x12e4]; after the keyboard returns the game parses and clamps to range itself (0xace780).
 #include "hle.h"
+#include "dm_port.h"
 #include "dm.h"
 #include <string.h>
 #include <stdio.h>
@@ -39,23 +40,23 @@ static uint64_t ti_find(uint64_t w, const char *name, int dep) {   // 按名字�
     return 0;
 }
 void dm_textinput_pump(void) {   // 取手柄处每帧调 | Called every frame at the controller poll
-    uint8_t *b = tb(); if (!b) return; uint64_t root = *(uint64_t *)(b + 0x2f05458); if (!root) return;
+    uint8_t *b = tb(); if (!b) return; uint64_t root = *(uint64_t *)(b + DA(0x2f05458)); if (!root) return;
     if (atomic_exchange(&g_ti_open, 0)) {
-        uint64_t w = *(uint64_t *)(b + 0x2f02540);
+        uint64_t w = *(uint64_t *)(b + DA(0x2f02540));
         if (w) {   // 原版遮罩在 [界面根+0xb8] 为 0 时才弹；触摸点进来时它已是 1（实测），不看它 | The original game's modal only pops up when [UI root+0xb8] is 0; when a touch comes in it is already 1 (measured), so it is not checked
-            int num = *(uint64_t *)w - (uint64_t)(uintptr_t)b == 0x20b91c0; g_swkbd_numeric_max = num ? *(int32_t *)(w + 0x12e0) : -1;
+            int num = *(uint64_t *)w - (uint64_t)(uintptr_t)b == DA(0x20b91c0); g_swkbd_numeric_max = num ? *(int32_t *)(w + 0x12e0) : -1;
             LOG("文本框：TextInputModal 打开 → 弹系统键盘（%s%s%d）", num ? "数字框" : "文字框", num ? "，上限 " : "，类型 ", num ? g_swkbd_numeric_max : *(int32_t *)(w + 0x58c));
-            ((void (*)(uint64_t))(b + 0xac5bb8))(w); *(uint8_t *)(root + 0xb8) = 1;
+            ((void (*)(uint64_t))(b + DA(0xac5bb8)))(w); *(uint8_t *)(root + 0xb8) = 1;
         }
     }
     int n = atomic_exchange(&g_num_set, INT32_MIN);
     if (n != INT32_MIN) {
         uint64_t modal = ti_find(root, "DropGoldModal", 0), w = modal && *(uint8_t *)(modal + 0x50) ? *(uint64_t *)(modal + 0x210) : 0;
-        if (w && *(uint64_t *)w - (uint64_t)(uintptr_t)b == 0x20b91c0) {
+        if (w && *(uint64_t *)w - (uint64_t)(uintptr_t)b == DA(0x20b91c0)) {
             int max = *(int32_t *)(w + 0x12e0), min = *(int32_t *)(w + 0x12e4), v = n == -1 ? max : n == -2 ? max / 2 : n; if (v > max) v = max; if (v < min) v = min;
             char t[16]; struct { const char *p; uint64_t n; } sv = { t, (uint64_t)snprintf(t, sizeof t, "%d", v) };
-            ((void (*)(uint64_t, void *))(b + 0xac2058))(w, &sv);   // 设文本（主线程应用键盘结果用的同一个函数，0xac29a4） | Set text (the same function the main thread uses to apply the keyboard result, 0xac29a4)
-            ((void (*)(uint64_t))(b + 0xace780))(w);                // 数字框把文本解析成数值、夹范围、回写（消息处理尾部 0xace270 之后调的同一个） | The numeric box parses the text into a value, clamps it to range and writes it back (the same one called after 0xace270 at the tail of the message handler)
+            ((void (*)(uint64_t, void *))(b + DA(0xac2058)))(w, &sv);   // 设文本（主线程应用键盘结果用的同一个函数，0xac29a4） | Set text (the same function the main thread uses to apply the keyboard result, 0xac29a4)
+            ((void (*)(uint64_t))(b + DA(0xace780)))(w);                // 数字框把文本解析成数值、夹范围、回写（消息处理尾部 0xace270 之后调的同一个） | The numeric box parses the text into a value, clamps it to range and writes it back (the same one called after 0xace270 at the tail of the message handler)
             LOG("数量框：设为 %d（范围 %d–%d）→ 控件当前值 %d", v, min, max, *(int32_t *)(w + 0x12fc));
         } else LOG("数量框：没有打开的数量弹窗，忽略设值 %d", n);
     }

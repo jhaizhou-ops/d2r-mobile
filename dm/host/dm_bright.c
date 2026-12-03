@@ -26,6 +26,7 @@
 // Test switches: DM_BRIGHT_K=<k> fixed exposure (1 = original brightness, used by the screenshot gate); DM_TEST_DAYTIME=<angle>@<tick>: at tick <tick>, write the environment time of every act on the server and of the client to that sun angle
 // (to view noon / dusk / midnight; the tick entry observation gate must be attached, with any one of DM_C2S_LOG etc.). Writing only the client's copy gets synced back by the server.
 #include "dm.h"
+#include "dm_port.h"
 #include "hle.h"
 #include "dm_hud.h"
 #include "dm_uiscreen.h"
@@ -41,7 +42,7 @@ static const struct { uint16_t lv; uint8_t act, drlg; int8_t varies; } k_lv[] = 
 
 static int rd(uint64_t a, void *buf, size_t n) { vm_size_t got = 0; return a && !vm_read_overwrite(mach_task_self(), a, n, (vm_address_t)buf, &got) && got == n; }
 static uint64_t main_base(void) { static uint64_t b; if (!b) for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) b = (uint64_t)g_mod[i].base; return b; }
-static uint64_t env_ptr(void) { uint64_t act = 0, env = 0, mb = main_base(); return mb && rd(mb + 0x2d20bd0, &act, 8) && rd(act + 8, &env, 8) ? env : 0; }
+static uint64_t env_ptr(void) { uint64_t act = 0, env = 0, mb = main_base(); return mb && rd(mb + DA(0x2d20bd0), &act, 8) && rd(act + 8, &env, 8) ? env : 0; }
 
 // 目标 k 的对数（log k）；*why 写规则号，*I / *ang 写读到的原版值（读不到为 −1）
 // Logarithm of the target k (log k); *why receives the rule number, *I / *ang receive the original values read (-1 if unreadable)
@@ -94,7 +95,7 @@ void dm_bright_server_tick(uint64_t G) {   // 服务端每拍入口（diag.c，�
     // The original game's time-period advance (0x55a9d0) advances only one period at a time, and once time passes the start of the next period it is pulled back to that start: both the period index (+0) and the period type (+4) must be written correctly.
     // The period table used is the original game's normal one (main + 0x1dab370, 6 entries × (start angle, type, light color)): the last entry whose start ≤ the target angle
     int idx = -1, kind = 0; uint64_t mb = main_base(); int32_t tbl[18];
-    if (mb && rd(mb + 0x1dab370, tbl, sizeof tbl)) { int best = -1; for (int i = 0; i < 6; i++) if (tbl[3 * i] <= ta && tbl[3 * i] > best) { best = tbl[3 * i]; idx = i; kind = tbl[3 * i + 1]; } }
+    if (mb && rd(mb + DA(0x1dab370), tbl, sizeof tbl)) { int best = -1; for (int i = 0; i < 6; i++) if (tbl[3 * i] <= ta && tbl[3 * i] > best) { best = tbl[3 * i]; idx = i; kind = tbl[3 * i + 1]; } }
     uint64_t envs[6]; int ne = 0;
     for (int i = 0; acts && i < 5; i++) { uint64_t act = 0, env = 0; if (rd(acts + 8 * i, &act, 8) && rd(act + 8, &env, 8)) envs[ne++] = env; }
     uint64_t ce = env_ptr(); if (ce) envs[ne++] = ce;

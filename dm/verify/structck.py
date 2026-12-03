@@ -136,6 +136,15 @@ _hreg = {}
 for l in open(os.path.join(os.path.dirname(__file__), '..', 'host', 'hle.h'), encoding='utf-8'):
     m = re.match(r'//\s+(0x[0-9a-fA-F]+)\s.*?\s(0x[0-9a-fA-F]+)（([^）]*)', l)
     if m: _hreg[int(m[1], 16)] = (int(m[2], 16), m[3])
+# 登记表按 1.0.34 写；别的已适配版本把其中的 main 偏移（剪口、bl 目标、跳 / 回点）都换到该版本的同一处（dm/tools/port_addr.py）
+# | the registry is written at 1.0.34; for another supported build translate its main offsets (cut, bl target, jump / return points) to that build
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools')); import port_addr
+_PA = port_addr.translator(open(nso, 'rb').read(0x50)[0x40:0x50].hex()) if mod == 'main' else (lambda a: a)
+def _pa(a):
+    b = _PA(a)
+    if b is None: bad(f'hle.h 登记表的 main {a:#x} 在这一版没有对应（平移表没覆盖）'); return a
+    return b
+_hreg = {n: (_pa(r), re.sub(r'0x[0-9a-fA-F]+', lambda x: hex(_pa(int(x[0], 16))), f)) for n, (r, f) in _hreg.items()}
 def _bl(w, o): return o + 4 * (((w & 0x3FFFFFF) ^ 0x2000000) - 0x2000000) if w & 0xFC000000 == 0x94000000 else None
 for a, n in _hostcall.items():
     if n not in _hreg: bad(f'宿主调用 svc #{n:#x}：hle.h 登记表没有对应行'); continue

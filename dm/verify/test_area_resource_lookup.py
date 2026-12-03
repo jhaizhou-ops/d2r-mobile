@@ -5,6 +5,8 @@ import struct
 import sys
 from pathlib import Path
 
+from nsoimg import translator
+
 from unicorn import Uc, UcError, UC_ARCH_ARM64, UC_MODE_ARM
 from unicorn.arm64_const import (
     UC_ARM64_REG_LR, UC_ARM64_REG_PC, UC_ARM64_REG_SP,
@@ -72,6 +74,8 @@ def lookup(code, ids, expected, page_count=6, has_table=True):
 
 
 if __name__ == '__main__':
+    A = translator(Path(sys.argv[1]).parent)   # 地址按 1.0.34 写，换到产物的游戏版本 | addresses are 1.0.34, translated to the output's game version
+    ENTRY, RETURN = A(ENTRY), A(RETURN)
     code = Path(sys.argv[1]).read_bytes()[ENTRY:RETURN]
     first, second = VALID_VECTORS.values()
     lookup(code, (0xFFFFFFFF, 0x204, 0x204, 0x407), (ZERO, first, first, second))

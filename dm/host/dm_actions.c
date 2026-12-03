@@ -17,6 +17,7 @@
 //   Skill point allocation: the skill tree button widget stores the click message -- [+0x558] category SkillsTreePanelMessage, [+0x568] → i32 skill id; send SkillsTreePanelMessage:UseSkillPoint {skill id} (handled by 0xc362ac → packet 0x3b);
 //            whether a point can be added = main+0xc368b0(skill id).
 #include "dm_prof.h"
+#include "dm_port.h"
 #include "dm_actions.h"
 #include "dm_cursor_item.h"
 #include "dm_elysium.h"
@@ -110,7 +111,7 @@ static uint64_t belt_find(uint64_t w, uint64_t h, int dep) {
 static uint64_t belt_now(uint8_t *b, uint64_t root) {
     uint64_t ch = root ? *(uint64_t *)(root + 0x58) : 0, n = root ? *(uint64_t *)(root + 0x60) : 0;
     for (uint64_t i = 0; ch && n <= 256 && i < n; i++) { uint64_t p = *(uint64_t *)(ch + 8 * i); const char *nm = p ? *(const char **)(p + 8) : NULL;
-        if (nm && !strcmp(nm, "PlayerInventoryExpansionLayout")) return belt_find(p, (uint64_t)(uintptr_t)(b + 0x3911d8), 0); }
+        if (nm && !strcmp(nm, "PlayerInventoryExpansionLayout")) return belt_find(p, (uint64_t)(uintptr_t)(b + DA(0x3911d8)), 0); }
     return 0;
 }
 void dm_item_repair(uint32_t id) { if (id) atomic_store(&g_repair, id); }
@@ -130,17 +131,17 @@ void dm_test_use_first(int kind) { atomic_store(&g_test_use, kind); }   // 测�
 // Refresh the hover immediately: main+0x2aa480(x, y) writes the controller cursor's global coordinates (main+0x2d128f8 / fc), main+0xabd6bc(focus manager, 0) recomputes the hover [+0x178], the focus [+0x190] and the grid widget's selected cell from this coordinate pair
 // (the same one the game itself calls when opening/closing panels and handling mouse buttons; a second argument of 1 plays the cursor sound, 0 is passed here). At its start it checks the two "controller cursor mode" bytes itself (main+0x2d128f0 ≠ 0 and 0x2d128ec == 0) and returns right away if they are not satisfied
 int dm_ui_hover_now(int x, int y) {
-    uint8_t *b = ab(); if (!b) return 0; uint64_t root = *(uint64_t *)(b + 0x2f05458), fm = root ? *(uint64_t *)(root + 0xd0) : 0;
-    if (!fm || !*(uint8_t *)(b + 0x2d128f0) || *(uint8_t *)(b + 0x2d128ec)) return 0;
-    ((void (*)(int, int))(b + 0x2aa480))(x, y); ((void (*)(uint64_t, int))(b + 0xabd6bc))(fm, 0); return 1;
+    uint8_t *b = ab(); if (!b) return 0; uint64_t root = *(uint64_t *)(b + DA(0x2f05458)), fm = root ? *(uint64_t *)(root + 0xd0) : 0;
+    if (!fm || !*(uint8_t *)(b + DA(0x2d128f0)) || *(uint8_t *)(b + DA(0x2d128ec))) return 0;
+    ((void (*)(int, int))(b + DA(0x2aa480)))(x, y); ((void (*)(uint64_t, int))(b + DA(0xabd6bc)))(fm, 0); return 1;
 }
 // 测试：在画面归一化坐标处调 dm_ui_hover_now，并当场（同一次调用内）读出悬停控件与它上面的物品——验「不等下一帧，悬停已经换到这里」
 // Test: call dm_ui_hover_now at normalized screen coordinates and read out, on the spot (within the same call), the hovered widget and the item on it -- verifies "without waiting for the next frame, the hover has already moved here"
 void dm_test_hover_at(float nx, float ny) {
-    uint8_t *b = ab(); if (!b) return; uint64_t root = *(uint64_t *)(b + 0x2f05458), fm = root ? *(uint64_t *)(root + 0xd0) : 0; if (!fm) return;
-    int W = *(int32_t *)(b + 0x211da38), H = *(int32_t *)(b + 0x211da3c), x = (int)(nx * W), y = (int)(ny * H);   // 入参已是界面矩形里的归一化坐标（调用方换算，见 hle_hid.c 的 DM_UI_TAPS） | the arguments are already normalized coordinates within the UI rectangle (converted by the caller, see DM_UI_TAPS in hle_hid.c)
+    uint8_t *b = ab(); if (!b) return; uint64_t root = *(uint64_t *)(b + DA(0x2f05458)), fm = root ? *(uint64_t *)(root + 0xd0) : 0; if (!fm) return;
+    int W = *(int32_t *)(b + DA(0x211da38)), H = *(int32_t *)(b + DA(0x211da3c)), x = (int)(nx * W), y = (int)(ny * H);   // 入参已是界面矩形里的归一化坐标（调用方换算，见 hle_hid.c 的 DM_UI_TAPS） | the arguments are already normalized coordinates within the UI rectangle (converted by the caller, see DM_UI_TAPS in hle_hid.c)
     uint64_t f0 = *(uint64_t *)(fm + 0x190); int ok = dm_ui_hover_now(x, y); uint64_t h1 = *(uint64_t *)(fm + 0x178), f1 = *(uint64_t *)(fm + 0x190);
-    uint64_t it = f1 && *(uint64_t *)f1 - (uint64_t)(uintptr_t)b == 0x2089ab8 ? ((uint64_t (*)(uint64_t, void *))(b + 0x3cc87c))(f1, NULL) : 0; uint32_t code = it ? ((uint32_t (*)(uint64_t))(b + 0x570260))(it) : 0;
+    uint64_t it = f1 && *(uint64_t *)f1 - (uint64_t)(uintptr_t)b == DA(0x2089ab8) ? ((uint64_t (*)(uint64_t, void *))(b + DA(0x3cc87c)))(f1, NULL) : 0; uint32_t code = it ? ((uint32_t (*)(uint64_t))(b + DA(0x570260)))(it) : 0;
     LOG("测试：hover_now (%d,%d) → %d；焦点 %s → %s，悬停 %s，选中格 %d,%d，物品 id %u（%.3s）", x, y, ok, f0 && *(const char **)(f0 + 8) ? *(const char **)(f0 + 8) : "-", f1 && *(const char **)(f1 + 8) ? *(const char **)(f1 + 8) : "-",
         h1 && *(const char **)(h1 + 8) ? *(const char **)(h1 + 8) : "-", f1 ? *(int32_t *)(f1 + 0x544) : -1, f1 ? *(int32_t *)(f1 + 0x548) : -1, it ? *(uint32_t *)(it + 8) : 0, (const char *)&code);
 }
@@ -176,11 +177,11 @@ static int a_skill_base(uint64_t pl, int skill) {
 static int a_skill_block(uint8_t *b, uint64_t pl, int skill, int points) {
     if (points < 1) return 1;
     uint8_t ver = *(uint8_t *)(pl + 0x1bd); if (ver < 1 || ver > 3 || skill < 0) return 4;
-    uint64_t t = *(uint64_t *)(b + 0x2d64a18 + (uint64_t)ver * 16); if ((uint64_t)skill >= *(uint64_t *)(t + 0x11f0)) return 4;
+    uint64_t t = *(uint64_t *)(b + DA(0x2d64a18) + (uint64_t)ver * 16); if ((uint64_t)skill >= *(uint64_t *)(t + 0x11f0)) return 4;
     uint64_t rec = *(uint64_t *)(t + 0x11e8) + (uint64_t)skill * 0x2ec;
-    if (((int (*)(uint64_t, int, int))(b + 0x5b9290))(pl, 12, 0) < *(int16_t *)(rec + 0x214) + a_skill_base(pl, skill)) return 2;
+    if (((int (*)(uint64_t, int, int))(b + DA(0x5b9290)))(pl, 12, 0) < *(int16_t *)(rec + 0x214) + a_skill_base(pl, skill)) return 2;
     for (int i = 0; i < 3; i++) { int q = *(int16_t *)(rec + 0x21e + 2 * i); if (q >= 0 && a_skill_base(pl, q) < 1) return 3; }
-    if (((int (*)(int))(b + 0xc368b0))(skill) & 1) return 0;
+    if (((int (*)(int))(b + DA(0xc368b0)))(skill) & 1) return 0;
     // 5：卡在「没打通过秘境、已到原版上限 20」——这一格本来是 20、解锁后会放到 40 的技能，基础等级已到 20
     // 5: stuck at "no Greater Rift cleared, already at the original cap of 20": this slot holds a skill whose cap was 20 and becomes 40 once unlocked, and its base level is already 20
     if (dm_skill_cap() > 20 && !dm_rift_cleared_any() && a_skill_base(pl, skill) >= 20 && a_skill_base(pl, skill) < dm_skill_cap() && *(int16_t *)(uintptr_t)(rec + 0x184) == 20) return 5;
@@ -215,7 +216,7 @@ static void skill_cap_pump(uint8_t *b) {
     static uint64_t seen[4]; static int applied[4]; static uint8_t ours[4][512]; int cap = dm_skill_cap();   // ours：这个版本表里原本正好是 20、归我们改的那些技能（位图） | ours: the skills whose entry in this version's table was originally exactly 20 and that we change (bitmap)
     if (cap == 20) return;
     int want = dm_rift_cleared_any() ? cap : 20;
-    for (int v = 1; v <= 3; v++) { uint64_t t = *(uint64_t *)(b + 0x2d64a18 + (uint64_t)v * 16); if (!t || (seen[v] == t && applied[v] == want)) continue;
+    for (int v = 1; v <= 3; v++) { uint64_t t = *(uint64_t *)(b + DA(0x2d64a18) + (uint64_t)v * 16); if (!t || (seen[v] == t && applied[v] == want)) continue;
         uint64_t recs = *(uint64_t *)(t + 0x11e8), n = *(uint64_t *)(t + 0x11f0), gp = *(uint64_t *)(t + 0x1500); if (!recs || !n || n > 4096) continue;
         if (seen[v] != t) { int ch = 0, other = 0; memset(ours[v], 0, sizeof ours[v]);
             for (uint64_t i = 0; i < n; i++) { int16_t m = *(int16_t *)(uintptr_t)(recs + i * 0x2ec + 0x184); if (m == 20) { ours[v][i >> 3] |= (uint8_t)(1 << (i & 7)); ch++; } else if (m > 0) other++; }
@@ -263,7 +264,7 @@ static int ap_pct(int which) { static int v[2] = { -1, -1 }; static const char *
 static uint32_t ap_find(uint8_t *b, uint64_t pl, int kind, uint32_t *ocode, int *in_bag) {
     uint64_t inv = *(uint64_t *)(pl + 0x90), it = inv && *(uint32_t *)inv == 0x01020304 ? *(uint64_t *)(inv + 0x10) : 0; uint32_t bid = 0, iid = 0, brow = 99, bc = 0, ic = 0;
     for (int k = 0; it && k < 512; k++) { uint64_t d = *(uint64_t *)(it + 0x10), pp = *(uint64_t *)(it + 0x38); if (!d) break;
-        uint32_t code = ((uint32_t (*)(uint64_t))(b + 0x570260))(it), cont = *(uint32_t *)(it + 0xc), c3 = code & 0xffffff; int c2 = code >> 16 & 0xff;
+        uint32_t code = ((uint32_t (*)(uint64_t))(b + DA(0x570260)))(it), cont = *(uint32_t *)(it + 0xc), c3 = code & 0xffffff; int c2 = code >> 16 & 0xff;
         int ok = kind == 2 ? (c3 == 0x737672 || c3 == 0x6c7672) : ((code & 0xffff) == (kind ? 0x706du : 0x7068u) && c2 >= '1' && c2 <= '5');   // "rvs" / "rvl"；"hp" / "mp" + 1–5
         if (ok) { if (cont == 2 && pp && *(uint32_t *)(pp + 0x14) < brow) { brow = *(uint32_t *)(pp + 0x14); bid = *(uint32_t *)(it + 8); bc = code; }
                   else if (cont == 0 && *(uint8_t *)(d + 0x55) == 0 && !iid) { iid = *(uint32_t *)(it + 8); ic = code; } }
@@ -287,7 +288,7 @@ static uint32_t ap_life_pick(uint8_t *b, uint64_t pl, ap_life *s, int v, int mx,
     { uint32_t id = ap_find(b, pl, 0, code, in_bag); if (id) { *why = "红药"; return id; } if (!s->warned) { s->warned = 1; *why = "没药"; } return 0; }
 }
 static int auto_pot_life(uint8_t *b, uint64_t pl, uint32_t t) {   // 人物生命；返回 1 = 这一拍发了喝药 | character life; returns 1 = a drink was sent on this tick
-    static ap_life s; int (*gs)(uint64_t, int, int) = (void *)(b + 0x5b9290); int v = gs(pl, 6, 0) >> 8, mx = gs(pl, 7, 0) >> 8, bag = 0; uint32_t code = 0; const char *why = NULL;
+    static ap_life s; int (*gs)(uint64_t, int, int) = (void *)(b + DA(0x5b9290)); int v = gs(pl, 6, 0) >> 8, mx = gs(pl, 7, 0) >> 8, bag = 0; uint32_t code = 0; const char *why = NULL;
     uint32_t id = ap_life_pick(b, pl, &s, v, mx, a_has_state(pl, 100), t, &code, &bag, &why);
     if (!id) { if (why) LOG("自动喝药：生命 %d/%d 低于 %d%%，背包和腰带里都没有可喝的生命药水", v, mx, ap_pct(0)); return 0; }
     atomic_store(&g_use, id); s.last = t; s.warned = 0;
@@ -295,7 +296,7 @@ static int auto_pot_life(uint8_t *b, uint64_t pl, uint32_t t) {   // 人物生�
     return 1;
 }
 static int auto_pot_mana(uint8_t *b, uint64_t pl, uint32_t t) {   // 法力：低于 30% 喝蓝药，药效（属性 26）在就不喝；返回 1 = 这一拍发了喝药 | mana: below 30% drink a blue potion, not while the potion effect (stat 26) is present; returns 1 = a drink was sent on this tick
-    static uint32_t last; static int warned; int (*gs)(uint64_t, int, int) = (void *)(b + 0x5b9290);
+    static uint32_t last; static int warned; int (*gs)(uint64_t, int, int) = (void *)(b + DA(0x5b9290));
     if (gs(pl, 26, 0)) { last = 0; return 0; }
     if (last && t >= last && t - last < 25) return 0;
     int v = gs(pl, 8, 0) >> 8, mx = gs(pl, 9, 0) >> 8, bag = 0; uint32_t code = 0;
@@ -317,9 +318,9 @@ static int auto_pot_mana(uint8_t *b, uint64_t pl, uint32_t t) {   // 法力：�
 static int auto_merc_pot(uint8_t *b, uint64_t pl, uint32_t t) {
     static int env = -2; if (env == -2) { const char *e = getenv("DM_MERC_POT"); env = e ? e[0] != '0' : -1; }   // 测试强制：DM_MERC_POT=0 关 / 其余开，优先于自定义页 | Test override: DM_MERC_POT=0 off / anything else on, takes priority over the Custom page
     if (!(env >= 0 ? env : dm_custom_get("merc_pot"))) return 0;
-    static ap_life s; int (*gs)(uint64_t, int, int) = (void *)(b + 0x5b9290);
+    static ap_life s; int (*gs)(uint64_t, int, int) = (void *)(b + DA(0x5b9290));
     { int v = gs(pl, 6, 0), mx = gs(pl, 7, 0); if (mx <= 0 || (long long)v * 100 < (long long)mx * ap_pct(1)) return 0; }   // 玩家自己缺血：药先紧着玩家 | The player is low on life: potions go to the player first
-    uint32_t mid = 0xffffffffu; for (uint64_t e = *(uint64_t *)(b + 0x2d33528); e; e = *(uint64_t *)(e + 0x30)) if (*(uint32_t *)(e + 4) == 7 && *(uint32_t *)(e + 0xc) == *(uint32_t *)(pl + 8) && !*(uint32_t *)(e + 0x20)) { mid = *(uint32_t *)(e + 8); break; }
+    uint32_t mid = 0xffffffffu; for (uint64_t e = *(uint64_t *)(b + DA(0x2d33528)); e; e = *(uint64_t *)(e + 0x30)) if (*(uint32_t *)(e + 4) == 7 && *(uint32_t *)(e + 0xc) == *(uint32_t *)(pl + 8) && !*(uint32_t *)(e + 0x20)) { mid = *(uint32_t *)(e + 8); break; }
     int dm_diag_srv_merc(uint32_t id, int *hp, int *mx, int *healing); int v = 0, mx = 0, healing = 0, bag = 0; uint32_t code = 0; const char *why = NULL;
     if (mid == 0xffffffffu || !dm_diag_srv_merc(mid, &v, &mx, &healing)) return 0;   // 没有佣兵 / 死了 / 服务端没有这只 | No mercenary / dead / the server has no such unit
     uint32_t id = ap_life_pick(b, pl, &s, v, mx, healing, t, &code, &bag, &why);
@@ -332,7 +333,7 @@ static void auto_pot_pump(uint8_t *b, uint64_t pl) {
     if (!pl) return;
     uint32_t t = dm_cur_tick(); if (!t) return;
     uint32_t mode = *(uint32_t *)(pl + 0xc); if (mode == 0 || mode == 17 || mode == 0x11) return;   // 死亡中 / 已死 / 玩家状态不允许用物品（同 g_use 的挡法） | Dying / dead / the player state does not allow using items (same blocking as g_use)
-    if (((uint64_t (*)(void))(b + 0x2aa7c0))() || atomic_load(&g_use)) return;   // 手上拿着东西 / 已有一件在等着用 | Holding something in hand / one item is already waiting to be used
+    if (((uint64_t (*)(void))(b + DA(0x2aa7c0)))() || atomic_load(&g_use)) return;   // 手上拿着东西 / 已有一件在等着用 | Holding something in hand / one item is already waiting to be used
     if (dm_custom_get("auto_mana") && (auto_pot_life(b, pl, t) || auto_pot_mana(b, pl, t))) return;   // 一拍只发一件（g_use 一次一件），先红后蓝 | Only one is sent per tick (g_use handles one at a time), red first, then blue
     auto_merc_pot(b, pl, t);   // 玩家这一拍没喝药才轮到佣兵 | The mercenary only gets a turn if the player did not drink a potion this tick
 }
@@ -398,7 +399,7 @@ static void swapskill_pump(uint8_t *b, uint64_t pl) {
     if (!pl) return;
     // 面 → 格（main+0x2d13cbc，6 × {逻辑键, 普通格, 替代格}；逻辑键同 dm_touch_game_state.c sdk()）
     // Face button → cell (main+0x2d13cbc, 6 × {logical button, normal cell, alternate cell}; logical buttons as in dm_touch_game_state.c sdk())
-    for (int i = 0; i < 6; i++) { uint32_t lg = *(uint32_t *)(b + 0x2d13cbc + 12 * i), nm = *(uint32_t *)(b + 0x2d13cbc + 12 * i + 4), al = *(uint32_t *)(b + 0x2d13cbc + 12 * i + 8);
+    for (int i = 0; i < 6; i++) { uint32_t lg = *(uint32_t *)(b + DA(0x2d13cbc) + 12 * i), nm = *(uint32_t *)(b + DA(0x2d13cbc) + 12 * i + 4), al = *(uint32_t *)(b + DA(0x2d13cbc) + 12 * i + 8);
         uint64_t bit = lg == 0x1000 ? DM_BTN_B : lg == 0x2000 ? DM_BTN_A : lg == 0x4000 ? DM_BTN_Y : lg == 0x8000 ? DM_BTN_X : lg == 0x200 ? DM_BTN_R : lg == 0x800 ? DM_BTN_ZR : 0;
         atomic_store(&g_ss_map[i], bit && nm < 12 && al < 12 ? bit | (uint64_t)nm << 32 | (uint64_t)al << 40 : 0); }
     // 身上穿着的物品（两组）：客户端物品链表里状态 1 = 穿着
@@ -410,12 +411,12 @@ static void swapskill_pump(uint8_t *b, uint64_t pl) {
           if (loc == 11 || loc == 12) sig = sig * 1099511628211ull ^ ((uint64_t)*(uint32_t *)(eqit[e] + 8) << 8 | (uint64_t)loc); }
       if (sig != osig || ++age >= 120) { osig = sig; age = 0; uint64_t give[8] = {0};   // 换手那组的物品变了（换武器 / 穿脱）才重算，另每 120 帧重算一次（物品属性可能比物品晚到客户端）：每件查 512 个技能号 | recompute when the swap set's items change (weapon swap / put on or take off) and every 120 frames (item stats may reach the client after the item): 512 skill ids per item
           for (int e = 0; e < neq; e++) { uint64_t d = *(uint64_t *)(eqit[e] + 0x10); int loc = d ? *(uint8_t *)(d + 0x54) : 0; if (loc != 11 && loc != 12) continue;
-              for (int sk = 0; sk < 512; sk++) if (((int (*)(uint64_t, int, int))(b + 0x5b9290))(eqit[e], 97, sk) > 0) give[sk >> 6] |= 1ull << (sk & 63); }
+              for (int sk = 0; sk < 512; sk++) if (((int (*)(uint64_t, int, int))(b + DA(0x5b9290)))(eqit[e], 97, sk) > 0) give[sk >> 6] |= 1ull << (sk & 63); }
           for (int i = 0; i < 8; i++) atomic_store(&g_ss_offgive[i], give[i]); } }
     { uint32_t h = 2166136261u; uint64_t l = *(uint64_t *)(pl + 0x100), n = l ? *(uint64_t *)l : 0;
       for (int k = 0; n && k < 1024; k++, n = *(uint64_t *)(n + 8)) { uint64_t r = *(uint64_t *)n; int32_t itm = *(int32_t *)(n + 0x44); if (r && itm != -1) { h = (h ^ (uint16_t)*(int16_t *)r) * 16777619u; h = (h ^ (uint32_t)itm) * 16777619u; } }
       atomic_store(&g_ss_itemsig, h); }
-    for (int s = 0; s < 12; s++) { int id = *(int32_t *)(b + 0x2d5f0c0 + 28 * s), item = *(int32_t *)(b + 0x2d5f0c0 + 28 * s + 4), kind = 0, ch = -1;
+    for (int s = 0; s < 12; s++) { int id = *(int32_t *)(b + DA(0x2d5f0c0) + 28 * s), item = *(int32_t *)(b + DA(0x2d5f0c0) + 28 * s + 4), kind = 0, ch = -1;
         if (id >= 0 && item != -1) { uint64_t owner = 0; for (int e = 0; e < neq; e++) if (*(int32_t *)(eqit[e] + 8) == item) owner = eqit[e];
             if (owner) { ch = ss_item_charges(owner, id); if (ch >= 0) kind |= 2;
                 if (!ss_node(pl, id, item, NULL)) { int alt = ss_node_any(pl, id);
@@ -430,17 +431,17 @@ static void swapskill_pump(uint8_t *b, uint64_t pl) {
     // Aligned once every tick: in the first few ticks of a run the item id in the binding is still the old number from the save, and the game only later changes it to this run's number (14 first, then 13), so copying only once would copy the old number
     { static int alt_face = -1; if (getenv("DM_TEST_SS_ALT")) for (int i = 0; i < 6; i++) { uint64_t m = atomic_load(&g_ss_map[i]); int nm = (int)(m >> 32 & 0xff), al = (int)(m >> 40 & 0xff);
           if (!m || nm >= 12 || al >= 12 || !(alt_face == i || (alt_face < 0 && (atomic_load(&g_ss_kind[nm]) & 1)))) continue;
-          if (memcmp(b + 0x2d5f0c0 + 28 * al, b + 0x2d5f0c0 + 28 * nm, 28)) { memcpy(b + 0x2d5f0c0 + 28 * al, b + 0x2d5f0c0 + 28 * nm, 28); LOG("DM_TEST_SS_ALT：面 %d 普通格 %d（技能 %d 物品 %d）的绑定抄到第二套格 %d", i, nm, *(int32_t *)(b + 0x2d5f0c0 + 28 * nm), *(int32_t *)(b + 0x2d5f0c0 + 28 * nm + 4), al); }
+          if (memcmp(b + DA(0x2d5f0c0) + 28 * al, b + DA(0x2d5f0c0) + 28 * nm, 28)) { memcpy(b + DA(0x2d5f0c0) + 28 * al, b + DA(0x2d5f0c0) + 28 * nm, 28); LOG("DM_TEST_SS_ALT：面 %d 普通格 %d（技能 %d 物品 %d）的绑定抄到第二套格 %d", i, nm, *(int32_t *)(b + DA(0x2d5f0c0) + 28 * nm), *(int32_t *)(b + DA(0x2d5f0c0) + 28 * nm + 4), al); }
           alt_face = i; break; } }
     { dm_hud_info hi; dm_hud_get(&hi); uint32_t md = *(uint32_t *)(pl + 0xc); atomic_store(&g_ss_dead_town, md == 0 || md == 17 || (hi.valid && dm_hud_area_is_town(hi.area))); }
     // 连招
     // Combo
     static uint32_t t0, tback, tidle, treq, ch_ready; static int busy_ready; static int id, item, from, tries, rb_slot = -1, rb_item; uint32_t t = dm_cur_tick();
-    if (rb_slot >= 0 && atomic_load(&g_ss_phase) == SS_IDLE) { *(int32_t *)(b + 0x2d5f0c0 + 28 * rb_slot + 4) = rb_item; rb_slot = -1; }   // 松手：绑定改回原来的物品 | Release: change the binding back to the original item
+    if (rb_slot >= 0 && atomic_load(&g_ss_phase) == SS_IDLE) { *(int32_t *)(b + DA(0x2d5f0c0) + 28 * rb_slot + 4) = rb_item; rb_slot = -1; }   // 松手：绑定改回原来的物品 | Release: change the binding back to the original item
     uint32_t mode = *(uint32_t *)(pl + 0xc); int dead = mode == 0 || mode == 17;
     int ph = atomic_load(&g_ss_phase), w = atomic_load(&g_ss_srv_wset);
     uint64_t sl = *(uint64_t *)(pl + 0x100); int busy = sl && *(uint64_t *)(sl + 0x18);
-    void (*swap0)(int) = (void (*)(int))(b + 0x41db90);
+    void (*swap0)(int) = (void (*)(int))(b + DA(0x41db90));
     // 测试开关 DM_TEST_SS_REJECT=<次数>：连招里前这么多次「换过去」不发（模拟服务端拒绝 / 包丢了），验重试
     // Test switch DM_TEST_SS_REJECT=<count>: in the combo, the first this-many "swap over" attempts are not sent (simulating server rejection / packet loss), to verify the retry
     static int rej_left = -1; if (rej_left < 0) { const char *e = getenv("DM_TEST_SS_REJECT"); rej_left = e ? atoi(e) : 0; }
@@ -450,9 +451,9 @@ static void swapskill_pump(uint8_t *b, uint64_t pl) {
       if (dm_ui_swaptab_take()) { if (ph == SS_IDLE && w >= 0 && !busy && !dead) { if (tree_from < 0) tree_from = w; swap0(w); LOG("副手组技能：拍 %u 技能树里点 I / II 页签 → 换武器（当前组 %d）", t, w); } else LOG("副手组技能：技能树页签这一下没换（%s）", ph != SS_IDLE ? "连招进行中" : busy ? "动作中" : "读不到当前武器组"); }
       if (tree_from >= 0 && !dm_ui_skilltree_open() && ph == SS_IDLE) { if (w >= 0 && w != tree_from) { from = tree_from; tback = t; tries = 1; swap0(w); atomic_store(&g_ss_phase, SS_BACK); LOG("副手组技能：拍 %u 关技能树 → 切回打开时的第 %d 组", t, from); } tree_from = -1; } }
     switch (ph) {
-    case SS_REQ: { int s = atomic_load(&g_ss_slot); id = *(int32_t *)(b + 0x2d5f0c0 + 28 * s); item = *(int32_t *)(b + 0x2d5f0c0 + 28 * s + 4);
+    case SS_REQ: { int s = atomic_load(&g_ss_slot); id = *(int32_t *)(b + DA(0x2d5f0c0) + 28 * s); item = *(int32_t *)(b + DA(0x2d5f0c0) + 28 * s + 4);
         if (atomic_load(&g_ss_kind[s]) & 4) {   // 两组都有：这一下把绑定的物品 id 临时指到当前组那个来源（原版选技能要「技能号 + 物品 id」都对上），松手后改回 | Both sets have it: for this press, temporarily point the binding's item id at the source in the current set (the original skill selection needs both "skill id + item id" to match), and change it back after release
-            rb_slot = s; rb_item = item; *(int32_t *)(b + 0x2d5f0c0 + 28 * s + 4) = atomic_load(&g_ss_alt[s]); atomic_store(&g_ss_phase, SS_REBIND);
+            rb_slot = s; rb_item = item; *(int32_t *)(b + DA(0x2d5f0c0) + 28 * s + 4) = atomic_load(&g_ss_alt[s]); atomic_store(&g_ss_phase, SS_REBIND);
             LOG("副手组技能：拍 %u 槽 %d 技能 %d 两组都有 → 用当前组的（来源物品 %d，不换武器）", t, s, id, atomic_load(&g_ss_alt[s])); break; }
         if (dead || w < 0 || dm_uiscreen_panel()) { LOG("副手组技能：槽 %d 不触发（%s）", s, dead ? "死亡中" : w < 0 ? "读不到当前武器组" : "面板开着"); atomic_store(&g_ss_phase, SS_IDLE); break; }
         // 人物在动作中（施法 / 攻击 / 受击）：服务端会拒绝这时的换武器，先等动作结束（最多 50 拍）
@@ -516,23 +517,23 @@ static void test_bindtbl(uint8_t *b, uint64_t pl) {
     static int mode = -1; static int clr[8], nclr; if (mode < 0) { const char *e = getenv("DM_TEST_BINDTBL"); mode = 0;
         if (e && !strcmp(e, "log")) mode = 1; else if (e && !strncmp(e, "clear:", 6)) { mode = 2; for (const char *c = e + 6; c && *c && nclr < 8; c = strchr(c, ',') ? strchr(c, ',') + 1 : NULL) clr[nclr++] = atoi(c); } }
     if (!mode || !pl) return;
-    int32_t cur[32]; for (int i = 0; i < 32; i++) memcpy(&cur[i], b + 0x2d5f0c0 + (uint64_t)i * 28, 4);
+    int32_t cur[32]; for (int i = 0; i < 32; i++) memcpy(&cur[i], b + DA(0x2d5f0c0) + (uint64_t)i * 28, 4);
     static int32_t prev[32]; static int have; static uint64_t t0; uint64_t now_ns(void); if (!t0) t0 = now_ns();
     if (mode == 2 && nclr && now_ns() - t0 > 3000000000ull) { int32_t emp = -1; for (int i = 0; i < 32 && emp == -1; i++) { int k = 0; for (int j = 0; j < nclr; j++) k |= clr[j] == i; if (!k && (cur[i] < 0 || cur[i] == 0xffff)) emp = cur[i]; }
-        for (int j = 0; j < nclr; j++) if (clr[j] >= 0 && clr[j] < 32) { memcpy(b + 0x2d5f0c0 + (uint64_t)clr[j] * 28, &emp, 4); cur[clr[j]] = emp; }
+        for (int j = 0; j < nclr; j++) if (clr[j] >= 0 && clr[j] < 32) { memcpy(b + DA(0x2d5f0c0) + (uint64_t)clr[j] * 28, &emp, 4); cur[clr[j]] = emp; }
         LOG("测试 DM_TEST_BINDTBL：清了 %d 格（写成空格值 %d）", nclr, emp); nclr = 0; }
     if (have && !memcmp(cur, prev, sizeof cur)) return; memcpy(prev, cur, sizeof cur); have = 1;
     char t[400]; int k = 0; for (int i = 0; i < 32; i++) k += snprintf(t + k, sizeof t - k, "%s%d", i == 16 ? " ‖ " : i ? "," : "", cur[i]);
     LOG("测试 DM_TEST_BINDTBL：绑定表 [%s]", t);
 }
 void dm_actions_pump(void) {
-    uint8_t *b = ab(); if (!b) return; uint64_t root = *(uint64_t *)(b + 0x2f05458); if (!root) return;
-    uint64_t pl = ((uint64_t (*)(uint32_t))(b + 0x45f9d0))(*(uint32_t *)(b + 0x2d20e4c));
+    uint8_t *b = ab(); if (!b) return; uint64_t root = *(uint64_t *)(b + DA(0x2f05458)); if (!root) return;
+    uint64_t pl = ((uint64_t (*)(uint32_t))(b + DA(0x45f9d0)))(*(uint32_t *)(b + DA(0x2d20e4c)));
     // 手上物品的唯一真值（dm_hud.c）：客户端玩家物品栏的光标物品（物品栏 +0x40），它是物品单位（类型 4）且按 id 在客户端单位表里查得回同一个对象才算拿着；否则当作手上空
     // The single source of truth for the held item (dm_hud.c): the cursor item of the client player's inventory (inventory +0x40); it counts as held only if it is an item unit (type 4) and looking it up by id in the client unit table returns the same object; otherwise the hand is treated as empty
     { uint64_t inv = pl ? *(uint64_t *)(pl + 0x90) : 0, held = inv && *(uint32_t *)inv == 0x01020304 ? *(uint64_t *)(inv + 0x40) : 0; uint32_t id = 0;
       if (held && *(uint32_t *)held == 4) { uint32_t hid = *(uint32_t *)(held + 8);
-          if (((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + 0x45f5f0))((uint64_t)(uintptr_t)(b + 0x2d603a0 + 4 * 0x400), hid & 0x7f, hid, 4) == held) id = hid; }
+          if (((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + DA(0x45f5f0)))((uint64_t)(uintptr_t)(b + DA(0x2d603a0) + 4 * 0x400), hid & 0x7f, hid, 4) == held) id = hid; }
       static uint64_t bad; if (held && !id && held != bad) { bad = held; LOG("【红】手上物品：客户端光标物品字段指着的不是有效物品（类型 %u）→ 当作手上空", *(uint32_t *)held); }
       static uint32_t last; if (id != last) { last = id; LOG("手上物品（客户端）：%s（物品 id %u）", id ? "拿着" : "空了", id); }
       dm_hud_set_held(id); }
@@ -558,25 +559,25 @@ void dm_actions_pump(void) {
         else LOG("起名：名字面板没开，随机名没发"); }
     dm_shop_info s = {0}; dm_points_info p = { .sel_skill = -1 }; uint64_t sel = 0, held = 0;
     if (pl) {
-        int (*stat)(uint64_t, int, int) = (void *)(b + 0x5b9290);
+        int (*stat)(uint64_t, int, int) = (void *)(b + DA(0x5b9290));
         s.gold = stat(pl, 14, 0); s.stash_gold = stat(pl, 15, 0); p.stat_points = stat(pl, 4, 0); p.skill_points = stat(pl, 5, 0);
-        uint64_t fm = *(uint64_t *)(root + 0xd0), vp = a_panel(root, "VendorPanelLayout"); uint32_t npc_id = *(uint32_t *)(b + 0x2d5ebfc);
-        uint64_t npc = *(uint32_t *)(b + 0x2d5ec00) ? ((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + 0x45f5f0))((uint64_t)(uintptr_t)(b + 0x2d607a0), npc_id & 0x7f, npc_id, 1) : 0;
+        uint64_t fm = *(uint64_t *)(root + 0xd0), vp = a_panel(root, "VendorPanelLayout"); uint32_t npc_id = *(uint32_t *)(b + DA(0x2d5ebfc));
+        uint64_t npc = *(uint32_t *)(b + DA(0x2d5ec00)) ? ((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + DA(0x45f5f0)))((uint64_t)(uintptr_t)(b + DA(0x2d607a0)), npc_id & 0x7f, npc_id, 1) : 0;
         s.open = npc && vp && *(uint8_t *)(vp + 0x50);
         if (s.open) {
-            int (*price)(uint64_t, uint64_t, int, uint64_t, int, int) = (void *)(b + 0x572ec0); int diff = *(uint8_t *)(b + 0x2d20b88), cls = *(int16_t *)(npc + 4); uint64_t q = *(uint64_t *)(b + 0x2d5ec18);
+            int (*price)(uint64_t, uint64_t, int, uint64_t, int, int) = (void *)(b + DA(0x572ec0)); int diff = *(uint8_t *)(b + DA(0x2d20b88)), cls = *(int16_t *)(npc + 4); uint64_t q = *(uint64_t *)(b + DA(0x2d5ec18));
             const uint64_t cand[2] = { fm ? *(uint64_t *)(fm + 0x190) : 0, fm ? *(uint64_t *)(fm + 0x178) : 0 };
-            for (int i = 0; i < 2 && !sel; i++) { uint64_t w = cand[i]; if (!w || *(uint64_t *)w - (uint64_t)(uintptr_t)b != 0x2089ab8 || *(uint32_t *)(w + 0x5c8) != 1) continue;
-                sel = ((uint64_t (*)(uint64_t, void *))(b + 0x3cc87c))(w, NULL); if (sel && *(uint32_t *)sel != 4) sel = 0; }
-            if (sel) { s.sel_valid = 1; s.sel_id = *(uint32_t *)(sel + 8); uint32_t code = ((uint32_t (*)(uint64_t))(b + 0x570260))(sel); for (int i = 0; i < 3; i++) { char c = (char)(code >> (8 * i)); s.sel_code[i] = c == ' ' ? 0 : c; }
+            for (int i = 0; i < 2 && !sel; i++) { uint64_t w = cand[i]; if (!w || *(uint64_t *)w - (uint64_t)(uintptr_t)b != DA(0x2089ab8) || *(uint32_t *)(w + 0x5c8) != 1) continue;
+                sel = ((uint64_t (*)(uint64_t, void *))(b + DA(0x3cc87c)))(w, NULL); if (sel && *(uint32_t *)sel != 4) sel = 0; }
+            if (sel) { s.sel_valid = 1; s.sel_id = *(uint32_t *)(sel + 8); uint32_t code = ((uint32_t (*)(uint64_t))(b + DA(0x570260)))(sel); for (int i = 0; i < 3; i++) { char c = (char)(code >> (8 * i)); s.sel_code[i] = c == ' ' ? 0 : c; }
                 // 货架格：[物品+0x38] → +0x10 / +0x14（购买包里「货架原格」读的同一处，0x4356b8–0x4356e4）；占格：物品表记录（步长 0x1c0，[版本表+0x15c0]，下标 [物品+4]）+0x11e 宽、+0x11f 高（自动找位 0x55f6c8 / 0x55f6d0 读的同一处）
                 // Shelf cell: [item+0x38] → +0x10 / +0x14 (the same place the purchase packet reads for "original shelf cell", 0x4356b8–0x4356e4); occupied cells: item table record (stride 0x1c0, [version table+0x15c0], index [item+4]) +0x11e width, +0x11f height (the same place auto-placement 0x55f6c8 / 0x55f6d0 reads)
-                { uint64_t pp = *(uint64_t *)(sel + 0x38); uint8_t ver = *(uint8_t *)(sel + 0x1bd); uint64_t t = ver >= 1 && ver <= 3 ? *(uint64_t *)(b + 0x2d64a18 + (uint64_t)ver * 16) : 0; uint32_t ci = *(uint32_t *)(sel + 4);
+                { uint64_t pp = *(uint64_t *)(sel + 0x38); uint8_t ver = *(uint8_t *)(sel + 0x1bd); uint64_t t = ver >= 1 && ver <= 3 ? *(uint64_t *)(b + DA(0x2d64a18) + (uint64_t)ver * 16) : 0; uint32_t ci = *(uint32_t *)(sel + 4);
                   if (pp) { s.sel_gx = *(int32_t *)(pp + 0x10); s.sel_gy = *(int32_t *)(pp + 0x14); }
                   if (t && ci < *(uint32_t *)(t + 0x15c8)) { uint64_t rec = *(uint64_t *)(t + 0x15c0) + (uint64_t)ci * 0x1c0; s.sel_gw = *(uint8_t *)(rec + 0x11e); s.sel_gh = *(uint8_t *)(rec + 0x11f); } }
                 s.buy_price = price(pl, sel, diff, q, cls, 0); s.can_buy = s.buy_price <= s.gold + s.stash_gold; }
             uint64_t inv = *(uint64_t *)(pl + 0x90); held = inv && *(uint32_t *)inv == 0x01020304 ? *(uint64_t *)(inv + 0x40) : 0;
-            if (held) { s.held_valid = 1; s.held_id = *(uint32_t *)(held + 8); s.sell_price = ((int (*)(uint64_t))(b + 0x576c60))(held) ? price(pl, held, diff, q, cls, 1) : 0; }
+            if (held) { s.held_valid = 1; s.held_id = *(uint32_t *)(held + 8); s.sell_price = ((int (*)(uint64_t))(b + DA(0x576c60)))(held) ? price(pl, held, diff, q, cls, 1) : 0; }
         }
         uint64_t tp = a_panel(root, "SkillsTreePanel"); p.tree_open = tp && *(uint8_t *)(tp + 0x50);
         { uint64_t cp = a_panel(root, "CharacterStatsPanel"), ap = a_panel(root, "AdvancedStatsPanel"); p.char_open = cp && *(uint8_t *)(cp + 0x50) && !(ap && *(uint8_t *)(ap + 0x50)); }
@@ -590,13 +591,13 @@ void dm_actions_pump(void) {
     // and clears it to 0 on losing focus (0x3b6f00); tooltip generation (0x3b1cb4, final part 0x3b29d8) reads it to decide whether to add the box for "the one being worn". Here, while enabled, this bit of the focused / hovered item cell is kept at 1 every frame;
     // it is written back to 0 at the moment of turning off. +0x631 (whether comparison is allowed on this page, 0 on the gambling page) is not touched
     { static int was; int on = atomic_load(&g_cmp); uint64_t fm = *(uint64_t *)(root + 0xd0);
-      if (fm && (on || was)) for (int i = 0; i < 2; i++) { uint64_t w = *(uint64_t *)(fm + (i ? 0x178 : 0x190)); if (w && *(uint64_t *)w - (uint64_t)(uintptr_t)b == 0x2089ab8) *(uint8_t *)(w + 0x632) = (uint8_t)on; }
+      if (fm && (on || was)) for (int i = 0; i < 2; i++) { uint64_t w = *(uint64_t *)(fm + (i ? 0x178 : 0x190)); if (w && *(uint64_t *)w - (uint64_t)(uintptr_t)b == DA(0x2089ab8)) *(uint8_t *)(w + 0x632) = (uint8_t)on; }
       was = on; }
     // 整理：main+0x3c2320(属主单位号, 容器页)——物品格「按住排序」（手柄动作键序号 4 + 长按，0x3b2e2c–0x3b2ea0）的终点：客户端算好每件的新位置，发一个 0x4e 包由服务端挪。
     // 先过原版的可用判断 main+0x3c213c(属主单位, 页)（手上没拿物品等），不过就不调。已经排好时它自己不发包
     // Sort: main+0x3c2320(owner unit id, container page) -- the end point of the item cell "hold to sort" (controller action button index 4 + long press, 0x3b2e2c–0x3b2ea0): the client computes each item's new position and sends one 0x4e packet for the server to move them.
     // First pass the original availability check main+0x3c213c(owner unit, page) (nothing held in hand, etc.); if it fails, do not call. When already sorted it sends no packet by itself
-    { int sp = atomic_exchange(&g_sort, -1); if (sp >= 0 && pl) { int ok = ((int (*)(uint64_t, int))(b + 0x3c213c))(pl, sp) & 1; if (ok) ((void (*)(uint32_t, int))(b + 0x3c2320))(*(uint32_t *)(pl + 8), sp);
+    { int sp = atomic_exchange(&g_sort, -1); if (sp >= 0 && pl) { int ok = ((int (*)(uint64_t, int))(b + DA(0x3c213c)))(pl, sp) & 1; if (ok) ((void (*)(uint32_t, int))(b + DA(0x3c2320)))(*(uint32_t *)(pl + 8), sp);
         LOG("整理：页 %d %s", sp, ok ? "已调原版整理" : "原版判定此刻不能整理（手上拿着物品等），没调"); } }
     // 整理某个物品格（dm_inv_sort_grid）：同原版 0x3b2e58–0x3b2ea0——属主单位号 -1 且类型 6 时单位为空，否则按类型的单位桶表 main+0x2d603a0 + 类型 × 0x400
     // 查单位（0x45f5f0(桶表, 号 & 0x7f, 号, 类型)），过可用判断 0x3c213c(单位, 页)，再调 0x3c2320(属主单位号, 页)
@@ -604,8 +605,8 @@ void dm_actions_pump(void) {
     // otherwise the unit is looked up in the per-type unit bucket table main+0x2d603a0 + type × 0x400 (0x45f5f0(buckets, id & 0x7f, id,
     // type)); then the availability check 0x3c213c(unit, page), then 0x3c2320(owner id, page)
     { uint64_t r = atomic_exchange(&g_sort_grid, 0); if (r >> 63) { uint32_t id = (uint32_t)r, ty = (uint32_t)(r >> 40 & 0xff); int pg = (int)(r >> 32 & 0xff);
-        uint64_t unit = id == 0xffffffffu && ty == 6 ? 0 : ((uint64_t (*)(uint64_t, int, uint32_t, uint32_t))(b + 0x45f5f0))((uint64_t)(uintptr_t)b + 0x2d603a0 + ((uint64_t)ty << 10), (int)(id & 0x7f), id, ty);
-        int ok = ((int (*)(uint64_t, int))(b + 0x3c213c))(unit, pg) & 1; if (ok) ((void (*)(uint32_t, int))(b + 0x3c2320))(id, pg);
+        uint64_t unit = id == 0xffffffffu && ty == 6 ? 0 : ((uint64_t (*)(uint64_t, int, uint32_t, uint32_t))(b + DA(0x45f5f0)))((uint64_t)(uintptr_t)b + DA(0x2d603a0) + ((uint64_t)ty << 10), (int)(id & 0x7f), id, ty);
+        int ok = ((int (*)(uint64_t, int))(b + DA(0x3c213c)))(unit, pg) & 1; if (ok) ((void (*)(uint32_t, int))(b + DA(0x3c2320)))(id, pg);
         LOG("整理：物品格 属主 %u 类型 %u 页 %d（%s）%s", id, ty, pg, unit ? "找到单位" : "单位为空", ok ? "已调原版整理" : "原版判定此刻不能整理（手上拿着物品等），没调"); } }
     // 装备 / 卸下。装备：main+0x3cf394(_, 物品)——物品格手柄「按住确认键」分流里的自动装备（0x3cfc34 → 0x3cf394），它用 0x583b60 选栏位、调 0x3bb24c 发一个直达包（空位 0x56、与已装备的交换 0x59 等）。
     // 先照原版过两步判断：0x583b60(玩家, 物品, &栏位, 1, 0) 与 0x565950(玩家, 栏位, 物品, 1, 0)，不过就只播错误音（0x35f120(3,…)，原版同）。雇佣兵面板开着且他能穿（0x3be960）时改给雇佣兵（0x3bed60），同原版顺序。
@@ -615,23 +616,23 @@ void dm_actions_pump(void) {
     // Unequip: main+0x3bb24c(0, slot, 1, -1, 0) -- the end point of the equipment slot widget's "hold confirm" (0x3d6b80), sends the 0x58 packet; slot number = item data +0x54. Common preconditions of the original outer layer: nothing held in hand, the item has no pending-confirmation operation (0x474990), and nothing is done while trading (UI switch 0x2d5ff5e)
     if (pl) { int tq = atomic_exchange(&g_test_eq, 0); uint64_t inv = *(uint64_t *)(pl + 0x90), it0 = inv && *(uint32_t *)inv == 0x01020304 ? *(uint64_t *)(inv + 0x10) : 0;
         if (tq) { uint32_t fid = 0; for (uint64_t it = tq < 3 ? it0 : 0; it && !fid; ) { uint64_t d = *(uint64_t *)(it + 0x10); if (!d) break; uint32_t md = *(uint32_t *)(it + 0xc); int sl = 0;
-                if (tq == 1 ? (md == 0 && *(uint8_t *)(d + 0x55) == 0 && ((int (*)(uint64_t, uint64_t, int *, int, int))(b + 0x583b60))(pl, it, &sl, 1, 0)) : md == 1) fid = *(uint32_t *)(it + 8); it = *(uint64_t *)(d + 0xb0); }
-            if (tq == 3) for (uint64_t it = it0; it && !fid; ) { uint64_t d = *(uint64_t *)(it + 0x10); if (!d) break; int sl = 0; if (*(uint32_t *)(it + 0xc) == 0 && *(uint8_t *)(d + 0x55) == 0 && !((int (*)(uint64_t, uint64_t, int *, int, int))(b + 0x583b60))(pl, it, &sl, 1, 0)) fid = *(uint32_t *)(it + 8); it = *(uint64_t *)(d + 0xb0); }
+                if (tq == 1 ? (md == 0 && *(uint8_t *)(d + 0x55) == 0 && ((int (*)(uint64_t, uint64_t, int *, int, int))(b + DA(0x583b60)))(pl, it, &sl, 1, 0)) : md == 1) fid = *(uint32_t *)(it + 8); it = *(uint64_t *)(d + 0xb0); }
+            if (tq == 3) for (uint64_t it = it0; it && !fid; ) { uint64_t d = *(uint64_t *)(it + 0x10); if (!d) break; int sl = 0; if (*(uint32_t *)(it + 0xc) == 0 && *(uint8_t *)(d + 0x55) == 0 && !((int (*)(uint64_t, uint64_t, int *, int, int))(b + DA(0x583b60)))(pl, it, &sl, 1, 0)) fid = *(uint32_t *)(it + 8); it = *(uint64_t *)(d + 0xb0); }
             if (fid) atomic_store(tq == 2 ? &g_unequip : &g_equip, fid); else LOG("测试：%s", tq == 1 ? "背包里没有能穿的物品" : "身上没有穿着的物品"); }
         uint32_t eq = atomic_exchange(&g_equip, 0), un = atomic_exchange(&g_unequip, 0), id = eq ? eq : un;
-        if (id) { uint64_t it = ((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + 0x45f5f0))((uint64_t)(uintptr_t)(b + 0x2d603a0 + 4 * 0x400), id & 0x7f, id, 4), d = it ? *(uint64_t *)(it + 0x10) : 0;
-            int busy = !it || !d || ((uint64_t (*)(void))(b + 0x2aa7c0))() != 0 || (inv && *(uint64_t *)(inv + 0x40)) || (((int (*)(uint64_t))(b + 0x474990))(it) & 0xff) || *(uint8_t *)(b + 0x2d5ff5e);
-            uint32_t code = it ? ((uint32_t (*)(uint64_t))(b + 0x570260))(it) : 0; const char *res;
+        if (id) { uint64_t it = ((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + DA(0x45f5f0)))((uint64_t)(uintptr_t)(b + DA(0x2d603a0) + 4 * 0x400), id & 0x7f, id, 4), d = it ? *(uint64_t *)(it + 0x10) : 0;
+            int busy = !it || !d || ((uint64_t (*)(void))(b + DA(0x2aa7c0)))() != 0 || (inv && *(uint64_t *)(inv + 0x40)) || (((int (*)(uint64_t))(b + DA(0x474990)))(it) & 0xff) || *(uint8_t *)(b + DA(0x2d5ff5e));
+            uint32_t code = it ? ((uint32_t (*)(uint64_t))(b + DA(0x570260)))(it) : 0; const char *res;
             if (busy) res = !it ? "没找到" : "此刻不能做（手上拿着东西 / 物品有待确认的操作 / 交易中），没调";
             else if (eq) { int sl = 0;
                 if (*(uint32_t *)(it + 0xc) != 0) res = "不在容器里，没调";
-                else if (!((int (*)(uint64_t, uint64_t, int *, int, int))(b + 0x583b60))(pl, it, &sl, 1, 0) || !((int (*)(uint64_t, int, uint64_t, int, int))(b + 0x565950))(pl, sl, it, 1, 0)) { ((void (*)(int, uint64_t, int, int, int))(b + 0x35f120))(3, 0, 0, 0, 0); res = "原版判定穿不了，只播错误音"; }
-                else if (((int (*)(uint64_t, int))(b + 0x3be960))(it, 0) & 1) { struct { uint32_t a; uint8_t c; } t0 = {0, 0}; ((void (*)(uint64_t, int, void *))(b + 0x3bed60))(it, 1, &t0); res = "雇佣兵面板开着：给雇佣兵装备（已调）"; }
-                else { ((void (*)(uint64_t, uint64_t))(b + 0x3cf394))(0, it); res = "已调原版装备"; } }
+                else if (!((int (*)(uint64_t, uint64_t, int *, int, int))(b + DA(0x583b60)))(pl, it, &sl, 1, 0) || !((int (*)(uint64_t, int, uint64_t, int, int))(b + DA(0x565950)))(pl, sl, it, 1, 0)) { ((void (*)(int, uint64_t, int, int, int))(b + DA(0x35f120)))(3, 0, 0, 0, 0); res = "原版判定穿不了，只播错误音"; }
+                else if (((int (*)(uint64_t, int))(b + DA(0x3be960)))(it, 0) & 1) { struct { uint32_t a; uint8_t c; } t0 = {0, 0}; ((void (*)(uint64_t, int, void *))(b + DA(0x3bed60)))(it, 1, &t0); res = "雇佣兵面板开着：给雇佣兵装备（已调）"; }
+                else { ((void (*)(uint64_t, uint64_t))(b + DA(0x3cf394)))(0, it); res = "已调原版装备"; } }
             else { int mine = 0; for (uint64_t q = it0, k = 0; q && k < 512 && !mine; k++) { uint64_t qd = *(uint64_t *)(q + 0x10); if (!qd) break; mine = q == it; q = *(uint64_t *)(qd + 0xb0); }   /* 这件在不在玩家自己的物品栏链上 | Whether this item is on the player's own inventory chain */
                 if (*(uint32_t *)(it + 0xc) != 1) res = "不是穿在身上的，没调"; else if (s.open) res = "商人页开着，不卸（原版那条路会变成卖掉）";
                 else if (!mine) res = "穿在佣兵身上的，不卸（下面那条是卸玩家同一栏位的入口，会把玩家身上那件卸掉；佣兵的装备拖出来）";
-                else { ((void (*)(uint64_t, int, int, uint32_t, int))(b + 0x3bb24c))(0, *(uint8_t *)(d + 0x54), 1, 0xffffffffu, 0); res = "已调原版卸下"; } }
+                else { ((void (*)(uint64_t, int, int, uint32_t, int))(b + DA(0x3bb24c)))(0, *(uint8_t *)(d + 0x54), 1, 0xffffffffu, 0); res = "已调原版卸下"; } }
             LOG("%s：物品 id %u（%.3s）%s", eq ? "装备" : "卸下", id, (const char *)&code, res); } }
     // 鉴定（「用了物品等目标」状态）：光标状态 [0x2d12928] == 5、待用物品 [0x2d12920]（main+0x471510 进入）。
     // 完成：物品格点击处理 0x3b3a64 在该状态下的终点（0x3b3f38 起）= 0x4747b0(目标) + 0x2cecf0(标志, 待用物品 id, 它的模式, 它的页, 它的格, 目标 id, 目标类型 4, 目标所在页, 目标的格, 三段腰带补位信息)；
@@ -642,11 +643,11 @@ void dm_actions_pump(void) {
     // the equipment slot click handler from 0x3d7418 is the same code, except that "target's page" is 0xff. How the flags are computed, and that a scroll in the belt first calls 0x47135c for the refill info, are the same as "use belt item" above. The original game does not accept targets on the trade pages (page 1 / 2).
     // Exit: the code the original game inlines when clicking on empty space / an invalid target (0x3b3c54–0x3b3c88): clear the pending item, set the state to 7, zero [0x2d12938], 0x2b47dc(0x2acecc(), player id, 7, -1), 0x2aa5f0()
     if (pl) { int ti = atomic_exchange(&g_test_ident, 0); uint64_t inv = *(uint64_t *)(pl + 0x90);
-        if (ti == 1) { uint32_t fid = 0, any = 0; int n = 0, un = 0; for (uint64_t it = inv && *(uint32_t *)inv == 0x01020304 ? *(uint64_t *)(inv + 0x10) : 0; it; ) { uint64_t d = *(uint64_t *)(it + 0x10); if (!d) break; n++; if (!(*(uint32_t *)(d + 0x18) & 0x10)) { un++; if (!fid) fid = *(uint32_t *)(it + 8); } else if (!any && it != *(uint64_t *)(b + 0x2d12920) && *(uint32_t *)(it + 0xc) == 1) any = *(uint32_t *)(it + 8); it = *(uint64_t *)(d + 0xb0); }
+        if (ti == 1) { uint32_t fid = 0, any = 0; int n = 0, un = 0; for (uint64_t it = inv && *(uint32_t *)inv == 0x01020304 ? *(uint64_t *)(inv + 0x10) : 0; it; ) { uint64_t d = *(uint64_t *)(it + 0x10); if (!d) break; n++; if (!(*(uint32_t *)(d + 0x18) & 0x10)) { un++; if (!fid) fid = *(uint32_t *)(it + 8); } else if (!any && it != *(uint64_t *)(b + DA(0x2d12920)) && *(uint32_t *)(it + 0xc) == 1) any = *(uint32_t *)(it + 8); it = *(uint64_t *)(d + 0xb0); }
             if (!fid) fid = any; LOG("测试：物品 %d 件，未鉴定 %d 件，取 id %u%s", n, un, fid, un ? "" : "（没有未鉴定的，拿身上一件已鉴定的试发包）"); if (fid) atomic_store(&g_ident, fid); }
         else if (ti == 3) {   // 测试：把背包里第一件护身符在服务端和客户端都标成未鉴定（物品数据 +0x18 标志位 0x10），造鉴定用的现场 | Test: mark the first charm in the inventory as unidentified on both server and client (item data +0x18 flag bit 0x10), to set up a test case for identifying
             for (uint64_t it = inv && *(uint32_t *)inv == 0x01020304 ? *(uint64_t *)(inv + 0x10) : 0; it; ) { uint64_t d = *(uint64_t *)(it + 0x10); if (!d) break;
-                if (*(uint32_t *)(it + 0xc) == 0 && *(uint8_t *)(d + 0x55) == 0 && (((uint32_t (*)(uint64_t))(b + 0x570260))(it) & 0xffff) == 0x6d63) { uint64_t dm_diag_srv_item(uint32_t); uint32_t iid = *(uint32_t *)(it + 8); uint64_t su = dm_diag_srv_item(iid), sd = su ? *(uint64_t *)(su + 0x10) : 0;
+                if (*(uint32_t *)(it + 0xc) == 0 && *(uint8_t *)(d + 0x55) == 0 && (((uint32_t (*)(uint64_t))(b + DA(0x570260)))(it) & 0xffff) == 0x6d63) { uint64_t dm_diag_srv_item(uint32_t); uint32_t iid = *(uint32_t *)(it + 8); uint64_t su = dm_diag_srv_item(iid), sd = su ? *(uint64_t *)(su + 0x10) : 0;
                     if (sd) { *(uint32_t *)(sd + 0x18) &= ~0x10u; *(uint32_t *)(d + 0x18) &= ~0x10u; } LOG("测试：物品 id %u 标成未鉴定：服务端单位 %s", iid, sd ? "找到，两端已改" : "没找到，没改"); break; }
                 it = *(uint64_t *)(d + 0xb0); } }
         else if (ti == 2) atomic_store(&g_tcancel, 1);
@@ -677,45 +678,45 @@ void dm_actions_pump(void) {
                   void dm_padmode_request(int); dm_padmode_request(1); LOG("测试 DM_TEST_BELTFILL_SWITCH：补满开始，请求切到手柄版");
 #endif
               } }
-          int due = bf_left && fr >= bf_next && !dm_ui_unstable(); uint64_t root = *(uint64_t *)(b + 0x2f05458), fh = root ? *(uint64_t *)(root + 0xd0) : 0, bw = due ? belt_now(b, root) : 0;
+          int due = bf_left && fr >= bf_next && !dm_ui_unstable(); uint64_t root = *(uint64_t *)(b + DA(0x2f05458)), fh = root ? *(uint64_t *)(root + 0xd0) : 0, bw = due ? belt_now(b, root) : 0;
           if (due) { const char *res = NULL;
               if (!fh || !bw) res = "物品栏没开着 / 找不到腰带控件，没调";
-              else if (!(((int (*)(uint64_t))(b + 0x391484))(bw) & 1)) {
+              else if (!(((int (*)(uint64_t))(b + DA(0x391484)))(bw) & 1)) {
                   // 原版自动装入只管腰带焦点那一列；别的空列：背包里下一瓶「原版判定此刻能进腰带」的药水（0x3c1b28），用背包格「移到腰带」那个函数放（同 dm_belt_put，原版自己挑列）
                   // The original auto-fill only handles the belt column that has focus; for the other empty columns: the next potion in the inventory that "the original game judges can go into the belt right now" (0x3c1b28), placed with the inventory cell "move to belt" function (same as dm_belt_put, the original game picks the column itself)
                   uint64_t inv = pl ? *(uint64_t *)(pl + 0x90) : 0, it = inv && *(uint32_t *)inv == 0x01020304 ? *(uint64_t *)(inv + 0x10) : 0, put = 0;
                   for (int k = 0; it && k < 512 && !put; k++) { uint64_t d = *(uint64_t *)(it + 0x10); if (!d) break;
-                      if (*(uint32_t *)(it + 0xc) == 0 && *(uint8_t *)(d + 0x55) == 0 && ((int (*)(uint64_t, int))(b + 0x574bc0))(it, 9) && (((int (*)(uint64_t))(b + 0x3c1b28))(it) & 1)) put = it; it = *(uint64_t *)(d + 0xb0); }   // 只放药水（类型 9）：卷轴原版也能进腰带，但补满是补药（第 2 列先被回城卷轴占了） | Only potions (type 9) are put in: in the original game scrolls can go into the belt too, but refill means refilling potions (column 2 would be taken by a Town Portal scroll first)
-                  if (put) { struct { uint32_t slot; uint8_t fixed; } tgt = {0, 0}; ((void (*)(uint64_t, uint64_t, uint8_t, int, void *))(b + 0x3c1cd0))(put, pl, 0, 1, &tgt); bf_done++; bf_left--; bf_next = fr + 6; }
+                      if (*(uint32_t *)(it + 0xc) == 0 && *(uint8_t *)(d + 0x55) == 0 && ((int (*)(uint64_t, int))(b + DA(0x574bc0)))(it, 9) && (((int (*)(uint64_t))(b + DA(0x3c1b28)))(it) & 1)) put = it; it = *(uint64_t *)(d + 0xb0); }   // 只放药水（类型 9）：卷轴原版也能进腰带，但补满是补药（第 2 列先被回城卷轴占了） | Only potions (type 9) are put in: in the original game scrolls can go into the belt too, but refill means refilling potions (column 2 would be taken by a Town Portal scroll first)
+                  if (put) { struct { uint32_t slot; uint8_t fixed; } tgt = {0, 0}; ((void (*)(uint64_t, uint64_t, uint8_t, int, void *))(b + DA(0x3c1cd0)))(put, pl, 0, 1, &tgt); bf_done++; bf_left--; bf_next = fr + 6; }
                   else res = bf_done ? "腰带满了 / 背包里没有能进腰带的药了" : "原版判定现在不能装（腰带满 / 手上有东西 / 没有能进腰带的），没调"; }
               else { uint8_t pay[0x20] = {0}; *(uint32_t *)(pay + 0x10) = 4; pay[0x19] = 1; uint64_t msg[3] = { 0x4ae067c6248b6042ull, 0x1e439768f7dd4594ull, (uint64_t)(uintptr_t)pay };
                   uint64_t of = *(uint64_t *)(fh + 0x190); uint8_t oh = *(uint8_t *)(root + 0xb8); *(uint64_t *)(fh + 0x190) = bw; *(uint8_t *)(root + 0xb8) = 0;
-                  ((void (*)(uint64_t, uint64_t *))(b + 0x3911d8))(bw, msg); *(uint64_t *)(fh + 0x190) = of; *(uint8_t *)(root + 0xb8) = oh; bf_done++; bf_left--; bf_next = fr + 6; }
+                  ((void (*)(uint64_t, uint64_t *))(b + DA(0x3911d8)))(bw, msg); *(uint64_t *)(fh + 0x190) = of; *(uint8_t *)(root + 0xb8) = oh; bf_done++; bf_left--; bf_next = fr + 6; }
               if (res || !bf_left) { LOG("腰带补满：调了原版自动装入 %d 次，停（%s）", bf_done, res ? res : "到 16 次上限"); bf_left = 0; } } }
         { uint32_t rid = atomic_exchange(&g_repair, 0);
-          if (rid) { uint64_t it = ((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + 0x45f5f0))((uint64_t)(uintptr_t)(b + 0x2d603a0 + 4 * 0x400), rid & 0x7f, rid, 4); const char *res;
+          if (rid) { uint64_t it = ((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + DA(0x45f5f0)))((uint64_t)(uintptr_t)(b + DA(0x2d603a0) + 4 * 0x400), rid & 0x7f, rid, 4); const char *res;
               if (!it) res = "没找到物品"; else if (!dm_vendor_repair_mode()) res = "不在修理态，没调";
-              else if (inv && *(uint64_t *)(inv + 0x40)) res = "手上拿着东西，没调"; else if (((int (*)(uint64_t))(b + 0x474990))(it) & 0xff) res = "物品有待确认的操作，没调";
-              else if (!(((int (*)(uint64_t))(b + 0x435b00))(it) & 1)) res = "原版判定这件不用修 / 修不了，没调";
-              else { ((void (*)(uint64_t, uint64_t, uint64_t, int, int, int))(b + 0x40acf4))(0, pl, it, 1, 0, 0); res = "已调原版修理"; }
+              else if (inv && *(uint64_t *)(inv + 0x40)) res = "手上拿着东西，没调"; else if (((int (*)(uint64_t))(b + DA(0x474990)))(it) & 0xff) res = "物品有待确认的操作，没调";
+              else if (!(((int (*)(uint64_t))(b + DA(0x435b00)))(it) & 1)) res = "原版判定这件不用修 / 修不了，没调";
+              else { ((void (*)(uint64_t, uint64_t, uint64_t, int, int, int))(b + DA(0x40acf4)))(0, pl, it, 1, 0, 0); res = "已调原版修理"; }
               LOG("修理：物品 id %u %s", rid, res); } }
-        uint32_t id = atomic_exchange(&g_ident, 0); int cancel = atomic_exchange(&g_tcancel, 0); int on = *(uint32_t *)(b + 0x2d12928) == 5; uint64_t sc = on ? *(uint64_t *)(b + 0x2d12920) : 0;
-        if (id) { uint64_t it = ((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + 0x45f5f0))((uint64_t)(uintptr_t)(b + 0x2d603a0 + 4 * 0x400), id & 0x7f, id, 4), d = it ? *(uint64_t *)(it + 0x10) : 0, pp = it ? *(uint64_t *)(it + 0x38) : 0;
-            uint32_t code = it ? ((uint32_t (*)(uint64_t))(b + 0x570260))(it) : 0, md = it ? *(uint32_t *)(it + 0xc) : 9; const char *res;
+        uint32_t id = atomic_exchange(&g_ident, 0); int cancel = atomic_exchange(&g_tcancel, 0); int on = *(uint32_t *)(b + DA(0x2d12928)) == 5; uint64_t sc = on ? *(uint64_t *)(b + DA(0x2d12920)) : 0;
+        if (id) { uint64_t it = ((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + DA(0x45f5f0)))((uint64_t)(uintptr_t)(b + DA(0x2d603a0) + 4 * 0x400), id & 0x7f, id, 4), d = it ? *(uint64_t *)(it + 0x10) : 0, pp = it ? *(uint64_t *)(it + 0x38) : 0;
+            uint32_t code = it ? ((uint32_t (*)(uint64_t))(b + DA(0x570260)))(it) : 0, md = it ? *(uint32_t *)(it + 0xc) : 9; const char *res;
             if (!sc) res = "不在等目标状态，没调"; else if (!it || !d || !pp) res = "没找到目标"; else if (md > 1) res = "目标不在背包 / 箱子 / 方块 / 身上，没调";
             else if (md == 0 && (*(uint8_t *)(d + 0x55) == 1 || *(uint8_t *)(d + 0x55) == 2)) res = "目标在交易页，原版不认，没调";
-            else if (((int (*)(uint64_t))(b + 0x474990))(it) & 0xff) res = "目标有待确认的操作，没调";
+            else if (((int (*)(uint64_t))(b + DA(0x474990)))(it) & 0xff) res = "目标有待确认的操作，没调";
             else { uint8_t col[0x30]; memset(col, 0, sizeof col); uint64_t sd = *(uint64_t *)(sc + 0x10), sp = *(uint64_t *)(sc + 0x38); uint32_t sm = *(uint32_t *)(sc + 0xc); int belt = sm == 2;
-                ((void (*)(uint64_t))(b + 0x4747b0))(it);
-                if (belt) ((void (*)(void *, uint64_t, uint64_t))(b + 0x47135c))(col, inv, sc);
-                uint64_t rec = ((int (*)(uint64_t, int))(b + 0x574bc0))(sc, 0x12) ? 0 : ((uint64_t (*)(uint8_t, uint64_t))(b + 0x4d8580))(*(uint8_t *)(sc + 0x1bd), sc); int flag = rec && !*(uint8_t *)(rec + 8);
+                ((void (*)(uint64_t))(b + DA(0x4747b0)))(it);
+                if (belt) ((void (*)(void *, uint64_t, uint64_t))(b + DA(0x47135c)))(col, inv, sc);
+                uint64_t rec = ((int (*)(uint64_t, int))(b + DA(0x574bc0)))(sc, 0x12) ? 0 : ((uint64_t (*)(uint8_t, uint64_t))(b + DA(0x4d8580)))(*(uint8_t *)(sc + 0x1bd), sc); int flag = rec && !*(uint8_t *)(rec + 8);
                 uint32_t sxy = sp ? (*(uint32_t *)(sp + 0x10) & 0xffff) | *(uint32_t *)(sp + 0x14) << 16 : 0, txy = (*(uint32_t *)(pp + 0x10) & 0xffff) | *(uint32_t *)(pp + 0x14) << 16;
-                ((void (*)(int, uint32_t, int, int, uint32_t, uint32_t, int, int, uint64_t, void *, void *, void *))(b + 0x2cecf0))(flag, *(uint32_t *)(sc + 8), (int)sm, sd ? *(uint8_t *)(sd + 0x55) : 0xff, sxy, id, 4, md == 0 ? *(uint8_t *)(d + 0x55) : 0xff, txy, belt ? col : NULL, belt ? col + 0xc : NULL, belt ? col + 0x18 : NULL);
+                ((void (*)(int, uint32_t, int, int, uint32_t, uint32_t, int, int, uint64_t, void *, void *, void *))(b + DA(0x2cecf0)))(flag, *(uint32_t *)(sc + 8), (int)sm, sd ? *(uint8_t *)(sd + 0x55) : 0xff, sxy, id, 4, md == 0 ? *(uint8_t *)(d + 0x55) : 0xff, txy, belt ? col : NULL, belt ? col + 0xc : NULL, belt ? col + 0x18 : NULL);
                 res = "已调原版「对物品使用」"; }
             LOG("鉴定：目标 id %u（%.3s）%s", id, (const char *)&code, res); }
-        if (cancel && on) { uint64_t old = *(uint64_t *)(b + 0x2d12920); *(uint64_t *)(b + 0x2d12920) = 0; *(uint32_t *)(b + 0x2d12928) = 7; *(uint32_t *)(b + 0x2d12938) = 0;
-            if (old) ((void (*)(uint64_t, uint32_t, int, int))(b + 0x2b47dc))(((uint64_t (*)(void))(b + 0x2acecc))(), *(uint32_t *)(b + 0x2d20e4c), 7, -1);
-            ((void (*)(void))(b + 0x2aa5f0))(); LOG("鉴定：退出等目标状态"); } }
+        if (cancel && on) { uint64_t old = *(uint64_t *)(b + DA(0x2d12920)); *(uint64_t *)(b + DA(0x2d12920)) = 0; *(uint32_t *)(b + DA(0x2d12928)) = 7; *(uint32_t *)(b + DA(0x2d12938)) = 0;
+            if (old) ((void (*)(uint64_t, uint32_t, int, int))(b + DA(0x2b47dc)))(((uint64_t (*)(void))(b + DA(0x2acecc)))(), *(uint32_t *)(b + DA(0x2d20e4c)), 7, -1);
+            ((void (*)(void))(b + DA(0x2aa5f0)))(); LOG("鉴定：退出等目标状态"); } }
     // 高级仓库取件到背包（命令 0x63；包里 +0xd 是去向：1 = 背包，2 = 魔盒）：
     //   取 1 件：格控件的方法 main+0x39d824(格控件, _, 模式 0) → 子操作 1、去向 1。
     //   取 n 件：main+0x39d9e0(格控件, _, 模式 0, 件数) → 子操作 2、去向 1、带件数。
@@ -729,7 +730,7 @@ void dm_actions_pump(void) {
     // Mode 3 is "destination 2 = move into the Horadric Cube" (the original long-press confirm path, 0x3ca9ec, requiring a Horadric Cube in the inventory and the stash on the advanced page 0x39b424); without a Horadric Cube the server ignores it -- it was done that way first, three runs got no response, and only then was the destination field found.
     // Measured on the Mac host (Warlock save, a stack of 12 rune #1 on the rune page): take 1 → stack 11, inventory +1; take 3 → 9, +3; take 10 → 2, +10
     if (pl) { int tn = atomic_exchange(&g_test_take, 0);
-        if (tn) { uint32_t fid = 0; int best = 0; uint64_t cu = ((uint64_t (*)(uint32_t))(b + 0x45f9d0))(*(uint32_t *)(b + 0x2d20e4c)), us[3] = {pl, cu ? ((uint64_t (*)(uint64_t))(b + 0x652650))(cu) : 0, cu ? ((uint64_t (*)(uint64_t))(b + 0x652780))(cu) : 0};
+        if (tn) { uint32_t fid = 0; int best = 0; uint64_t cu = ((uint64_t (*)(uint32_t))(b + DA(0x45f9d0)))(*(uint32_t *)(b + DA(0x2d20e4c))), us[3] = {pl, cu ? ((uint64_t (*)(uint64_t))(b + DA(0x652650)))(cu) : 0, cu ? ((uint64_t (*)(uint64_t))(b + DA(0x652780)))(cu) : 0};
             for (int k = 0; k < 3; k++) { uint64_t inv = us[k] ? *(uint64_t *)(us[k] + 0x90) : 0; if (!inv || *(uint32_t *)inv != 0x01020304) continue;
                 int cnt = 0, stk = 0; for (uint64_t it = *(uint64_t *)(inv + 0x10); it; it = *(uint64_t *)(*(uint64_t *)(it + 0x10) + 0xb0)) { if (!*(uint64_t *)(it + 0x10)) break; cnt++; stk += *(uint8_t *)(*(uint64_t *)(it + 0x10) + 0x9c) != 0; } if (getenv("DM_TEST_TAKE_LOG")) LOG("测试：单位 %d（%s，同玩家 %d）物品 %d 件，其中成叠 %d", k, k == 0 ? "玩家" : k == 1 ? "0x652650" : "0x652780", us[k] == pl, cnt, stk);
                 for (uint64_t it = *(uint64_t *)(inv + 0x10); it; ) { uint64_t d = *(uint64_t *)(it + 0x10); if (!d) break; if (*(uint8_t *)(d + 0x9c) > best) { best = *(uint8_t *)(d + 0x9c); fid = *(uint32_t *)(it + 8); } it = *(uint64_t *)(d + 0xb0); } }
@@ -745,27 +746,27 @@ void dm_actions_pump(void) {
         // It used to send "take 3" for one long press, and with only one or two cells left in the inventory the server rejected the whole thing and not a single one came out
         static struct { uint32_t id, tick; int left, stack, wait; } seq;
         uint64_t tk = atomic_exchange(&g_take, 0);
-        if (tk) { uint32_t id = (uint32_t)(tk >> 32); int n = (int)(uint32_t)tk; uint64_t it = ((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + 0x45f5f0))((uint64_t)(uintptr_t)(b + 0x2d603a0 + 4 * 0x400), id & 0x7f, id, 4), d = it ? *(uint64_t *)(it + 0x10) : 0;
-            int st = d ? *(uint8_t *)(d + 0x9c) : 0; uint32_t code = it ? ((uint32_t (*)(uint64_t))(b + 0x570260))(it) : 0; const char *res;
-            if (!it || !d) res = "没找到"; else if (!*(uint8_t *)(b + 0x2d5ff60)) res = "箱子没开，没调"; else if (!st) res = "不是成叠物品，没调";
+        if (tk) { uint32_t id = (uint32_t)(tk >> 32); int n = (int)(uint32_t)tk; uint64_t it = ((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + DA(0x45f5f0)))((uint64_t)(uintptr_t)(b + DA(0x2d603a0) + 4 * 0x400), id & 0x7f, id, 4), d = it ? *(uint64_t *)(it + 0x10) : 0;
+            int st = d ? *(uint8_t *)(d + 0x9c) : 0; uint32_t code = it ? ((uint32_t (*)(uint64_t))(b + DA(0x570260)))(it) : 0; const char *res;
+            if (!it || !d) res = "没找到"; else if (!*(uint8_t *)(b + DA(0x2d5ff60))) res = "箱子没开，没调"; else if (!st) res = "不是成叠物品，没调";
             else { if (n > st) n = st; seq.id = id; seq.left = n; seq.stack = -1; seq.wait = 0; res = "逐件取"; }
             LOG("取多件：物品 id %u（%.3s）叠数 %d 取 %d：%s", id, (const char *)&code, st, n, res); }
-        if (seq.left > 0) { uint64_t it = ((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + 0x45f5f0))((uint64_t)(uintptr_t)(b + 0x2d603a0 + 4 * 0x400), seq.id & 0x7f, seq.id, 4), d = it ? *(uint64_t *)(it + 0x10) : 0, inv = *(uint64_t *)(pl + 0x90);
-            int st = d ? *(uint8_t *)(d + 0x9c) : 0; uint32_t cls = *(uint32_t *)(pl + 4); uint64_t gt = *(uint64_t *)(b + 0x2d20b80);
-            if (!it || !st || !*(uint8_t *)(b + 0x2d5ff60) || !inv || cls > 7) seq.left = 0;   /* 那一叠取空了 / 箱子关了 | That stack has been emptied / the stash was closed */
+        if (seq.left > 0) { uint64_t it = ((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + DA(0x45f5f0)))((uint64_t)(uintptr_t)(b + DA(0x2d603a0) + 4 * 0x400), seq.id & 0x7f, seq.id, 4), d = it ? *(uint64_t *)(it + 0x10) : 0, inv = *(uint64_t *)(pl + 0x90);
+            int st = d ? *(uint8_t *)(d + 0x9c) : 0; uint32_t cls = *(uint32_t *)(pl + 4); uint64_t gt = *(uint64_t *)(b + DA(0x2d20b80));
+            if (!it || !st || !*(uint8_t *)(b + DA(0x2d5ff60)) || !inv || cls > 7) seq.left = 0;   /* 那一叠取空了 / 箱子关了 | That stack has been emptied / the stash was closed */
             else if (seq.stack >= 0 && (st >= seq.stack || !gt || *(uint32_t *)(gt + 0xc) == seq.tick)) { if (++seq.wait > 60) { LOG("取多件：上一件 1 秒内没被收下（叠数仍 %d），剩 %d 件不取", st, seq.left); seq.left = 0; } }
             else { uint32_t fx = 0, fy = 0; static uint64_t fake[0x620 / 8];
-                if (!((int (*)(uint64_t, uint64_t, int, uint32_t *, uint32_t *, int))(b + 0x55f620))(inv, it, *(int32_t *)(b + 0x1dae684 + cls * 8 + 4), &fx, &fy, 0)) { LOG("取多件：背包放不下了，剩 %d 件不取（叠数 %d）", seq.left, st); seq.left = 0; }
-                else { fake[0x608 / 8] = it; ((void (*)(void *, uint64_t, int))(b + 0x39d824))(fake, 0, 0); seq.stack = st; seq.tick = gt ? *(uint32_t *)(gt + 0xc) : 0; seq.wait = 0; seq.left--; LOG("取多件：取 1 件到背包格 %u,%u（叠数 %d，之后还要取 %d）", fx, fy, st, seq.left); } } } }
+                if (!((int (*)(uint64_t, uint64_t, int, uint32_t *, uint32_t *, int))(b + DA(0x55f620)))(inv, it, *(int32_t *)(b + DA(0x1dae684) + cls * 8 + 4), &fx, &fy, 0)) { LOG("取多件：背包放不下了，剩 %d 件不取（叠数 %d）", seq.left, st); seq.left = 0; }
+                else { fake[0x608 / 8] = it; ((void (*)(void *, uint64_t, int))(b + DA(0x39d824)))(fake, 0, 0); seq.stack = st; seq.tick = gt ? *(uint32_t *)(gt + 0xc) : 0; seq.wait = 0; seq.left--; LOG("取多件：取 1 件到背包格 %u,%u（叠数 %d，之后还要取 %d）", fx, fy, st, seq.left); } } } }
     // 腰带展开：面板号 0x1a 的开关（状态字节 main+0x2d5ff48 + 0x1a）。键鼠版「显示腰带」动作（0x368be0）切换的就是它；腰带控件每帧（0x38f2f8）按它重算自己的展开标志。
     // 打开 main+0x453670(0x1a, 0)（自己过面板互斥），关闭 main+0x454f40(0x1a, 0)。排数 = main+0x3bb068(玩家) 给的格数 / 4
     // Belt expansion: the switch of panel number 0x1a (state byte main+0x2d5ff48 + 0x1a). The keyboard-and-mouse 「显示腰带」(Show Belt) action (0x368be0) toggles exactly this; the belt widget recomputes its own expanded flag from it every frame (0x38f2f8).
     // Open with main+0x453670(0x1a, 0) (it handles panel mutual exclusion itself), close with main+0x454f40(0x1a, 0). Row count = the cell count given by main+0x3bb068(player) / 4
-    if (pl) { int bx = atomic_exchange(&g_beltx, -1); if (bx == 1) ((void (*)(int, int))(b + 0x453670))(0x1a, 0); else if (bx == 0) ((void (*)(int, int))(b + 0x454f40))(0x1a, 0);
-        int cells = ((int (*)(uint64_t))(b + 0x3bb068))(pl), ex = *(uint8_t *)(b + 0x2d5ff48 + 0x1a) != 0; atomic_store(&g_belt_state, ((cells + 3) / 4 & 0xff) | ex << 8);
+    if (pl) { int bx = atomic_exchange(&g_beltx, -1); if (bx == 1) ((void (*)(int, int))(b + DA(0x453670)))(0x1a, 0); else if (bx == 0) ((void (*)(int, int))(b + DA(0x454f40)))(0x1a, 0);
+        int cells = ((int (*)(uint64_t))(b + DA(0x3bb068)))(pl), ex = *(uint8_t *)(b + DA(0x2d5ff48) + 0x1a) != 0; atomic_store(&g_belt_state, ((cells + 3) / 4 & 0xff) | ex << 8);
         if (bx >= 0) LOG("腰带：%s → 面板 0x1a 状态 %d，%d 排", bx ? "展开" : "收起", ex, (cells + 3) / 4); }
     pthread_mutex_lock(&g_mu); g_shop = s; g_pts = p; pthread_mutex_unlock(&g_mu); atomic_store(&g_open, s.open);
-    int (*trade)(uint64_t, uint64_t, int, int, int, int) = (void *)(b + 0x433e50);
+    int (*trade)(uint64_t, uint64_t, int, int, int, int) = (void *)(b + DA(0x433e50));
     // 钱不够 / 背包放不下都不在这里拦：照样走游戏的购买路径，由服务端拒并弹原版提示（「你没有足够的金币那么做。」「你没有足够的空间那么做。」，带「继续」），
     // 实测货不扣、钱不扣、货架那格还在（先前在这里先拦，玩家拖买后屏上没有任何反馈）。can_buy 只作读数
     // Neither not enough gold nor no room in the inventory is blocked here: it still goes through the game's purchase path, and the server rejects it and shows the original message (「你没有足够的金币那么做。」(You do not have enough gold for that.) / 「你没有足够的空间那么做。」(You do not have enough free space to do that.), with 「继续」(Continue)),
@@ -779,7 +780,7 @@ void dm_actions_pump(void) {
     // it finds a free belt position itself and sends the 0x53 packet; same precondition as the original game: main+0x3c1b28(item) = the type can go into the belt and there is room right now, otherwise nothing happens (when the belt is full the item stays where it is)
     // Test action: call dm_belt_put on the first potion in the inventory (page 0) (item ids differ every run and cannot be hard-coded in a script)
     if (atomic_exchange(&g_test_belt, 0) && pl) { uint64_t inv = *(uint64_t *)(pl + 0x90), it = inv && *(uint32_t *)inv == 0x01020304 ? *(uint64_t *)(inv + 0x10) : 0; uint32_t pid = 0;
-        for (int k = 0; it && k < 512 && !pid; k++) { uint64_t d = *(uint64_t *)(it + 0x10); if (!d) break; if (*(uint32_t *)(it + 0xc) == 0 && *(uint8_t *)(d + 0x55) == 0 && ((int (*)(uint64_t, int))(b + 0x574bc0))(it, 9)) pid = *(uint32_t *)(it + 8); it = *(uint64_t *)(d + 0xb0); }
+        for (int k = 0; it && k < 512 && !pid; k++) { uint64_t d = *(uint64_t *)(it + 0x10); if (!d) break; if (*(uint32_t *)(it + 0xc) == 0 && *(uint8_t *)(d + 0x55) == 0 && ((int (*)(uint64_t, int))(b + DA(0x574bc0)))(it, 9)) pid = *(uint32_t *)(it + 8); it = *(uint64_t *)(d + 0xb0); }
         if (pid) atomic_store(&g_belt, pid); else LOG("测试：背包里没有药水"); }
     // 使用物品：main+0x3c0098(物品, 掩码 3)——手柄版背包格「按住确认键」（0x3cfc34 → 0x3cfdb4）与键鼠右键点物品（0x3b55c0 → 0x3b574c）的共同终点，自己组 0x26 包发出；
     // 这里不经长按判定所以没有那约 0.4 秒。外层原版多挡的三条照挡：玩家在、玩家状态 [+0xc] ≠ 0x11、手上没拿物品（main+0x2aa7c0() == 0）；能不能用由原版 0x3bff70(物品, 3) 判
@@ -793,7 +794,7 @@ void dm_actions_pump(void) {
         LOG("腰带：%s第 %d 排第 %d 列 → %s（物品 id %u）", bm ? "喂雇佣兵 " : "喝", (bu - 1) / 4, (bu - 1) % 4, uid ? "有药" : "空格，不动", uid);
         if (uid) { atomic_store(&g_use_merc, bm); atomic_store(&g_use, uid); } } }
     { int tk = atomic_exchange(&g_test_use, 0); if (tk && pl) { uint64_t inv = *(uint64_t *)(pl + 0x90), it = inv && *(uint32_t *)inv == 0x01020304 ? *(uint64_t *)(inv + 0x10) : 0; uint32_t uid = 0;
-        for (int k = 0; it && k < 512 && !uid; k++) { uint64_t d = *(uint64_t *)(it + 0x10); if (!d) break; int (*ty)(uint64_t, int) = (void *)(b + 0x574bc0); uint32_t code = ((uint32_t (*)(uint64_t))(b + 0x570260))(it);
+        for (int k = 0; it && k < 512 && !uid; k++) { uint64_t d = *(uint64_t *)(it + 0x10); if (!d) break; int (*ty)(uint64_t, int) = (void *)(b + DA(0x574bc0)); uint32_t code = ((uint32_t (*)(uint64_t))(b + DA(0x570260)))(it);
             if (tk == 5 ? *(uint32_t *)(it + 0xc) == 2 : (*(uint32_t *)(it + 0xc) == 0 && *(uint8_t *)(d + 0x55) == 0 && (tk == 1 ? ty(it, 9) : tk == 2 ? ty(it, 0x16) : tk == 3 ? ty(it, 0x12) : tk == 6 ? (code == 0x206b6269 || code == 0x20637369) : code == 0x20786f62))) uid = *(uint32_t *)(it + 8); it = *(uint64_t *)(d + 0xb0); }
         if (uid) atomic_store(&g_use, uid); else LOG("测试：背包里没有第 %d 类物品（1 药水 2 卷轴 3 书 4 方块）", tk); } }
     // 手上物品放到装备栏位：装备槽控件的点击处理（main+0x3d710c）在手上有物品时调的就是 0x3bb24c(手上物品, 栏位, 0, -1, 0)，
@@ -802,11 +803,11 @@ void dm_actions_pump(void) {
     // Put the item in hand into an equipment slot: the click handler of the equipment slot widget (main+0x3d710c) calls exactly 0x3bb24c(item in hand, slot, 0, -1, 0) when there is an item in hand,
     // and inside it 0x565950 decides whether it can be placed / swapped (empty slot sends 0x1a, occupied sends 0x1d, unmet requirements etc. send no packet). Going through the button path requires the UI focus to be on this slot --
     // the top edge of the ring slot is overlapped by the hit area of the belt widget in the inventory panel, and when the focus lands on the belt the confirm button is consumed by it (dragging a ring to the ring slot did nothing)
-    { int loc = atomic_exchange(&g_held_equip, -1); uint64_t h = pl && loc > 0 ? ((uint64_t (*)(void))(b + 0x2aa7c0))() : 0;
+    { int loc = atomic_exchange(&g_held_equip, -1); uint64_t h = pl && loc > 0 ? ((uint64_t (*)(void))(b + DA(0x2aa7c0)))() : 0;
       if (h && (loc & 0x100)) {   // 落在佣兵格上：原版「给雇佣兵装备」0x3bed60(物品, 0 = 物品在手上, {栏位, 指定了栏位})，它自己查能不能穿、发 0x51（左右戒指各是各的栏位，所以带上落点那一格） | Dropped on a mercenary cell: the original game's "equip the mercenary" 0x3bed60(item, 0 = item is in hand, {slot, slot specified}); it checks by itself whether the item can be worn and sends 0x51 (the left and right rings each have their own slot, so the cell at the drop point is passed along)
-          struct { uint32_t a; uint8_t c; } t0 = { (uint32_t)(loc & 0xff), 1 }; ((void (*)(uint64_t, int, void *))(b + 0x3bed60))(h, 0, &t0);
+          struct { uint32_t a; uint8_t c; } t0 = { (uint32_t)(loc & 0xff), 1 }; ((void (*)(uint64_t, int, void *))(b + DA(0x3bed60)))(h, 0, &t0);
           LOG("装备：手上物品 id %u → 佣兵栏位 %d，已调原版给雇佣兵装备", *(uint32_t *)(h + 8), loc & 0xff); }
-      else if (h) { int r = ((int (*)(uint64_t, int, uint64_t, int, int))(b + 0x565950))(pl, loc, h, 0, 0); ((void (*)(uint64_t, int, int, int, int))(b + 0x3bb24c))(h, loc, 0, -1, 0);
+      else if (h) { int r = ((int (*)(uint64_t, int, uint64_t, int, int))(b + DA(0x565950)))(pl, loc, h, 0, 0); ((void (*)(uint64_t, int, int, int, int))(b + DA(0x3bb24c)))(h, loc, 0, -1, 0);
           LOG("装备：手上物品 id %u → 栏位 %d（原版判定 %d：0 不能放、1 放入、5 交换）已调原版放下", *(uint32_t *)(h + 8), loc, r); }
       else if (loc > 0) LOG("装备：手上没有物品，不动"); }
     DM_PROF(0, "a.skill_cap", skill_cap_pump(b));
@@ -816,52 +817,52 @@ void dm_actions_pump(void) {
         // first); after joining a game the learned skills are listed once, and each skill logs one line with its base level once its points have been sent
         static int at = -1, n, cur, sent, listed; static struct { int sk, cnt; } q[12]; static uint64_t nx;
         if (at < 0) { const char *e = getenv("DM_TEST_SKILL_ADD"); at = 0; if (e) { at = atoi(e); const char *c = strchr(e, ':'); while (c && n < 12 && sscanf(c + 1, "%d:%d", &q[n].sk, &q[n].cnt) == 2) { n++; c = strchr(c + 1, ','); } } }
-        uint64_t f = dm_guest_frame(); int (*gs)(uint64_t, int, int) = (int (*)(uint64_t, int, int))(b + 0x5b9290);
+        uint64_t f = dm_guest_frame(); int (*gs)(uint64_t, int, int) = (int (*)(uint64_t, int, int))(b + DA(0x5b9290));
         if (at > 0 && pl) {
             if (!listed && f > 300) { listed = 1; char o[400]; int k2 = 0; o[0] = 0; uint64_t l = *(uint64_t *)(pl + 0x100), nd = l ? *(uint64_t *)l : 0;
                 for (int k = 0; nd && k < 512; k++, nd = *(uint64_t *)(nd + 8)) { uint64_t r = *(uint64_t *)nd; if (r && *(int32_t *)(nd + 0x44) == -1 && *(int32_t *)(nd + 0x38) > 0 && k2 < 380) k2 += snprintf(o + k2, sizeof o - k2, " %d=%d", *(int16_t *)r, *(int32_t *)(nd + 0x38)); }
                 LOG("测试 DM_TEST_SKILL_ADD：职业 %u 等级 %d 剩余技能点 %d，已学技能（号=基础等级）%s", *(uint32_t *)(pl + 4), gs(pl, 12, 0), gs(pl, 5, 0), o); }
             if (f >= (uint64_t)at && f >= nx && cur < n) {
-                if (sent < q[cur].cnt) { uint8_t pk[5] = { 0x3b, (uint8_t)q[cur].sk, (uint8_t)(q[cur].sk >> 8), 0, 0 }; ((void (*)(const uint8_t *, int))(b + 0x2ceab0))(pk, 5); sent++; nx = f + 6; }
+                if (sent < q[cur].cnt) { uint8_t pk[5] = { 0x3b, (uint8_t)q[cur].sk, (uint8_t)(q[cur].sk >> 8), 0, 0 }; ((void (*)(const uint8_t *, int))(b + DA(0x2ceab0)))(pk, 5); sent++; nx = f + 6; }
                 else if (f >= nx + 12) { LOG("测试 DM_TEST_SKILL_ADD：技能 %d 发了 %d 个加点包 → 基础等级 %d（剩余技能点 %d）", q[cur].sk, sent, a_skill_base(pl, q[cur].sk), gs(pl, 5, 0)); cur++; sent = 0; } } } }
     {   // 测试开关 DM_TEST_C2S="<帧>:<十六进制包>[;…]"（造现场）：到帧替玩家原样发一个客户端包（原版发包函数）。例：选左手技能 = 3c + 技能号两字节 + 00 80 ffffffff | Test switch DM_TEST_C2S="<frame>:<hex packet>[;...]" (for test setup): at that frame, send one client packet verbatim on the player's behalf (the original game's packet send function). Example: select left-hand skill = 3c + two bytes of skill id + 00 80 ffffffff
         static int n = -1; static struct { uint64_t at; uint8_t pk[32]; int len; } q[8];
         if (n < 0) { n = 0; const char *e = getenv("DM_TEST_C2S"); while (e && *e && n < 8) { q[n].at = strtoull(e, NULL, 10); const char *c = strchr(e, ':'); if (!c) break; c++; int l = 0; unsigned v;
                 while (l < 32 && sscanf(c, "%2x", &v) == 1 && c[0] != ';' && c[1] != ';' && c[1]) { q[n].pk[l++] = (uint8_t)v; c += 2; } q[n].len = l; n++; e = strchr(c, ';'); if (e) e++; } }
-        uint64_t f = dm_guest_frame(); for (int i = 0; pl && i < n; i++) if (q[i].at && f >= q[i].at) { q[i].at = 0; ((void (*)(const uint8_t *, int))(b + 0x2ceab0))(q[i].pk, q[i].len); LOG("测试 DM_TEST_C2S：帧 %llu 发包 %02x（长 %d）", (unsigned long long)f, q[i].pk[0], q[i].len); } }
+        uint64_t f = dm_guest_frame(); for (int i = 0; pl && i < n; i++) if (q[i].at && f >= q[i].at) { q[i].at = 0; ((void (*)(const uint8_t *, int))(b + DA(0x2ceab0)))(q[i].pk, q[i].len); LOG("测试 DM_TEST_C2S：帧 %llu 发包 %02x（长 %d）", (unsigned long long)f, q[i].pk[0], q[i].len); } }
     { void dm_freetp_client_step(uint8_t *, uint64_t); DM_PROF(0, "a.freetp_client", dm_freetp_client_step(b, pl)); }   // 免费回城：客户端玩家挂回城技能、读 ZR 那格空不空 | Free town portal: attach the town portal skill to the client player and read whether the ZR slot is empty
     dm_custom_ui_pump(root); DM_PROF(0, "a.auto_pot", auto_pot_pump(b, pl)); DM_PROF(0, "a.swapskill", swapskill_pump(b, pl)); { void dm_kills_ui_pump(void); DM_PROF(0, "a.kills_ui", dm_kills_ui_pump()); } { void dm_rift_ui_pump(void); DM_PROF(0, "a.rift_ui", dm_rift_ui_pump()); } { void dm_vault_ui_pump(void); DM_PROF(0, "a.vault_ui", dm_vault_ui_pump()); }
     uint32_t use = atomic_exchange(&g_use, 0); int force_merc = use ? atomic_exchange(&g_use_merc, 0) : 0;
-    if (use && pl) { uint64_t it = ((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + 0x45f5f0))((uint64_t)(uintptr_t)(b + 0x2d603a0 + 4 * 0x400), use & 0x7f, use, 4);
-        int busy = *(uint32_t *)(pl + 0xc) == 0x11 || ((uint64_t (*)(void))(b + 0x2aa7c0))() != 0, can = it && !busy && (((int (*)(uint64_t, int))(b + 0x3bff70))(it, 3) & 1);
+    if (use && pl) { uint64_t it = ((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + DA(0x45f5f0)))((uint64_t)(uintptr_t)(b + DA(0x2d603a0) + 4 * 0x400), use & 0x7f, use, 4);
+        int busy = *(uint32_t *)(pl + 0xc) == 0x11 || ((uint64_t (*)(void))(b + DA(0x2aa7c0)))() != 0, can = it && !busy && (((int (*)(uint64_t, int))(b + DA(0x3bff70)))(it, 3) & 1);
         int belt = it && *(uint32_t *)(it + 0xc) == 2;
-        uint32_t code = it ? ((uint32_t (*)(uint64_t))(b + 0x570260))(it) : 0;
+        uint32_t code = it ? ((uint32_t (*)(uint64_t))(b + DA(0x570260)))(it) : 0;
         // 雇佣兵页开着（[0x2d5ff66]）且原版判这件能喂给雇佣兵（0x3bf794：生命 / 解毒 / 解冻药类，且玩家有雇佣兵单位）：喂给雇佣兵，不自己喝。
         // 原版物品格「按住确认键」分流 0x3cfc34 的次序：待确认操作（0x474990）→ 给雇佣兵穿 → 自己穿 → 这一步（0x3cfd58–0x3cfd74）→ 自己用（0x3bff70 / 0x3c0098）；所以它不以「自己能用」为前提
         // The mercenary page is open ([0x2d5ff66]) and the original game judges this item can be fed to the mercenary (0x3bf794: healing / antidote / thawing potion types, and the player has a mercenary unit): feed it to the mercenary, do not drink it oneself.
         // Order of the original item cell "hold confirm" dispatch 0x3cfc34: pending-confirmation operation (0x474990) → equip on mercenary → equip on self → this step (0x3cfd58–0x3cfd74) → use on self (0x3bff70 / 0x3c0098); so it does not require "usable by oneself"
-        int merc = it && !busy && (*(uint8_t *)(b + 0x2d5ff66) || force_merc) && !(((int (*)(uint64_t))(b + 0x474990))(it) & 0xff) && (((int (*)(uint64_t))(b + 0x3bf794))(it) & 1);
+        int merc = it && !busy && (*(uint8_t *)(b + DA(0x2d5ff66)) || force_merc) && !(((int (*)(uint64_t))(b + DA(0x474990)))(it) & 0xff) && (((int (*)(uint64_t))(b + DA(0x3bf794)))(it) & 1);
         uint32_t tgt = *(uint32_t *)(pl + 8);   // 腰带分支的目标：自己；喂雇佣兵时 = 雇佣兵单位 id（[0x2d33528] 链表里类型 7、属主 = 玩家、[+0x20] == 0 的那条的 +8；0x392dd8–0x392e10 同查） | Target of the belt branch: self; when feeding the mercenary = the mercenary unit id (the +8 of the entry in the [0x2d33528] linked list with type 7, owner = player, [+0x20] == 0; the same lookup as 0x392dd8–0x392e10)
-        if (merc && belt) { tgt = 0xffffffffu; for (uint64_t e = *(uint64_t *)(b + 0x2d33528); e; e = *(uint64_t *)(e + 0x30)) if (*(uint32_t *)(e + 4) == 7 && *(uint32_t *)(e + 0xc) == *(uint32_t *)(pl + 8) && !*(uint32_t *)(e + 0x20)) { tgt = *(uint32_t *)(e + 8); break; }
+        if (merc && belt) { tgt = 0xffffffffu; for (uint64_t e = *(uint64_t *)(b + DA(0x2d33528)); e; e = *(uint64_t *)(e + 0x30)) if (*(uint32_t *)(e + 4) == 7 && *(uint32_t *)(e + 0xc) == *(uint32_t *)(pl + 8) && !*(uint32_t *)(e + 0x20)) { tgt = *(uint32_t *)(e + 8); break; }
             if (tgt == 0xffffffffu) merc = 0, tgt = *(uint32_t *)(pl + 8); }
         if (force_merc && !merc) can = 0;   // 指定喂雇佣兵而喂不了：不改成自己喝（同底排「ZL + 腰带键」的原版结果） | Asked to feed the mercenary but cannot: do not switch to drinking it oneself (same as the original game's result for "ZL + belt button" on the bottom row)
         // 腰带里的物品不走 0x3c0098：那条路按「背包物品」组包（容器字段 0），服务端不认（实测：包发了药没喝）。照腰带格自己的使用分支（main+0x392cd0–0x392dd0）组：
         // 0x47135c 算出这一列里要往下补位的药水 → 0x2cecf0(标志, 物品 id, 容器 2 = 腰带, 0xff, 格 x | y<<16, 目标 = 玩家 id, 目标类型 0, 0xff, 0, 三段补位信息) → 0x4747b0(物品)
         // Items in the belt do not go through 0x3c0098: that path builds the packet as an "inventory item" (container field 0), which the server does not accept (measured: the packet was sent but the potion was not drunk). Build it like the belt cell's own use branch (main+0x392cd0–0x392dd0):
         // 0x47135c computes the potions in this column that will shift down to fill the gap → 0x2cecf0(flags, item id, container 2 = belt, 0xff, cell x | y<<16, target = player id, target type 0, 0xff, 0, three pieces of refill info) → 0x4747b0(item)
-        if ((can || merc) && belt) { uint8_t col[0x30]; memset(col, 0, sizeof col); uint64_t pp = *(uint64_t *)(it + 0x38); ((void (*)(void *, uint64_t, uint64_t))(b + 0x47135c))(col, *(uint64_t *)(pl + 0x90), it);
-            uint8_t ver = *(uint8_t *)(it + 0x1bd); uint64_t rec = ((int (*)(uint64_t, int))(b + 0x574bc0))(it, 0x12) ? 0 : ((uint64_t (*)(uint8_t, uint64_t))(b + 0x4d8580))(ver, it); int flag = rec && !*(uint8_t *)(rec + 8);
+        if ((can || merc) && belt) { uint8_t col[0x30]; memset(col, 0, sizeof col); uint64_t pp = *(uint64_t *)(it + 0x38); ((void (*)(void *, uint64_t, uint64_t))(b + DA(0x47135c)))(col, *(uint64_t *)(pl + 0x90), it);
+            uint8_t ver = *(uint8_t *)(it + 0x1bd); uint64_t rec = ((int (*)(uint64_t, int))(b + DA(0x574bc0)))(it, 0x12) ? 0 : ((uint64_t (*)(uint8_t, uint64_t))(b + DA(0x4d8580)))(ver, it); int flag = rec && !*(uint8_t *)(rec + 8);
             uint32_t xy = pp ? (*(uint32_t *)(pp + 0x10) & 0xffff) | *(uint32_t *)(pp + 0x14) << 16 : 0;
-            ((void (*)(int, uint32_t, int, int, uint32_t, uint32_t, int, int, uint64_t, void *, void *, void *))(b + 0x2cecf0))(flag, use, 2, 0xff, xy, tgt, merc, 0xff, 0, col, col + 0xc, col + 0x18);
-            ((void (*)(uint64_t))(b + 0x4747b0))(it);
-            if (merc) ((void (*)(uint32_t, int, int))(b + 0x4bd710))(tgt, 1, 0x5b); }   // 腰带格分支喂雇佣兵时原版紧跟的一步（0x392e4c–0x392e58） | The step the original game does right after feeding the mercenary in the belt-cell branch (0x392e4c–0x392e58)
-        else if (merc) ((void (*)(uint64_t))(b + 0x3bf860))(it);   // 背包里的：原版同一个函数（自己发 0x26，目标 = 雇佣兵、目标类型 1） | In the inventory: the same original function (it sends 0x26 itself, target = mercenary, target type 1)
-        else if (can) ((void (*)(uint64_t, int))(b + 0x3c0098))(it, 3);
+            ((void (*)(int, uint32_t, int, int, uint32_t, uint32_t, int, int, uint64_t, void *, void *, void *))(b + DA(0x2cecf0)))(flag, use, 2, 0xff, xy, tgt, merc, 0xff, 0, col, col + 0xc, col + 0x18);
+            ((void (*)(uint64_t))(b + DA(0x4747b0)))(it);
+            if (merc) ((void (*)(uint32_t, int, int))(b + DA(0x4bd710)))(tgt, 1, 0x5b); }   // 腰带格分支喂雇佣兵时原版紧跟的一步（0x392e4c–0x392e58） | The step the original game does right after feeding the mercenary in the belt-cell branch (0x392e4c–0x392e58)
+        else if (merc) ((void (*)(uint64_t))(b + DA(0x3bf860)))(it);   // 背包里的：原版同一个函数（自己发 0x26，目标 = 雇佣兵、目标类型 1） | In the inventory: the same original function (it sends 0x26 itself, target = mercenary, target type 1)
+        else if (can) ((void (*)(uint64_t, int))(b + DA(0x3c0098)))(it, 3);
         LOG("使用：物品 id %u（%.3s）%s", use, (const char *)&code, !it ? "没找到" : busy ? "此刻不能用（手上拿着东西 / 玩家状态不允许），没发" : merc ? (force_merc ? "腰带双击：喂给雇佣兵（已调）" : "雇佣兵页开着：喂给雇佣兵（已调）") : force_merc ? "腰带双击：雇佣兵不在 / 这瓶不能喂，不喂也不自己喝" : can ? "已调原版使用" : "原版判定不可使用，没发"); }
     uint32_t bid = atomic_exchange(&g_belt, 0);
-    if (bid && pl) { uint64_t it = ((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + 0x45f5f0))((uint64_t)(uintptr_t)(b + 0x2d603a0 + 4 * 0x400), bid & 0x7f, bid, 4), d = it ? *(uint64_t *)(it + 0x10) : 0;
-        int ok = it && d && *(uint32_t *)(it + 0xc) == 0 && *(uint8_t *)(d + 0x55) == 0 && (((int (*)(uint64_t))(b + 0x3c1b28))(it) & 1);   // 只认背包里的（模式 0、页 0） | Only items in the inventory are accepted (mode 0, page 0)
-        if (ok) { struct { uint32_t slot; uint8_t fixed; } tgt = {0, 0}; ((void (*)(uint64_t, uint64_t, uint8_t, int, void *))(b + 0x3c1cd0))(it, pl, *(uint8_t *)(d + 0x55), 1, &tgt); }
+    if (bid && pl) { uint64_t it = ((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + DA(0x45f5f0)))((uint64_t)(uintptr_t)(b + DA(0x2d603a0) + 4 * 0x400), bid & 0x7f, bid, 4), d = it ? *(uint64_t *)(it + 0x10) : 0;
+        int ok = it && d && *(uint32_t *)(it + 0xc) == 0 && *(uint8_t *)(d + 0x55) == 0 && (((int (*)(uint64_t))(b + DA(0x3c1b28)))(it) & 1);   // 只认背包里的（模式 0、页 0） | Only items in the inventory are accepted (mode 0, page 0)
+        if (ok) { struct { uint32_t slot; uint8_t fixed; } tgt = {0, 0}; ((void (*)(uint64_t, uint64_t, uint8_t, int, void *))(b + DA(0x3c1cd0)))(it, pl, *(uint8_t *)(d + 0x55), 1, &tgt); }
         LOG("腰带：物品 id %u %s", bid, !it ? "没找到" : ok ? "放进腰带（已发）" : "不能放（不在背包里 / 类型不对 / 腰带满），不动"); }
     // 手上物品收进背包（不关面板）：原版「给手上物品在容器里找位置并放入」是 main+0x3bdb10(物品, 目标单位, 页, 物品所在页或 0xff, 标志, {0})——按页选格区
     // （0 = 背包，3 = 魔盒，4 = 大箱子：0x3bdc50 的跳表），用 main+0x55f620 找能放下的位置，发 0x18（放入容器）并把物品从光标上摘掉，返回 1 放成 / 0 没放成（此时不发包、物品留在手上）。
@@ -878,7 +879,7 @@ void dm_actions_pump(void) {
     if (atomic_exchange(&g_test_swap, 0) && pl) { uint64_t inv = *(uint64_t *)(pl + 0x90), ok = inv && *(uint32_t *)inv == 0x01020304, held = ok ? *(uint64_t *)(inv + 0x40) : 0, it = ok ? *(uint64_t *)(inv + 0x10) : 0; int done = 0;
         for (int k = 0; held && it && k < 512 && !done; k++) { uint64_t d = *(uint64_t *)(it + 0x10), pp = *(uint64_t *)(it + 0x38); if (!d) break;
             if (it != held && *(uint32_t *)(it + 0xc) == 0 && *(uint8_t *)(d + 0x55) == 0 && pp) { uint8_t pk[21] = {0x1f}; uint32_t hid = *(uint32_t *)(held + 8), id = *(uint32_t *)(it + 8), x = *(uint32_t *)(pp + 0x10), y = *(uint32_t *)(pp + 0x14); uint16_t xy[4] = { (uint16_t)x, (uint16_t)y, (uint16_t)x, (uint16_t)y };
-                memcpy(pk + 1, &hid, 4); memcpy(pk + 5, &id, 4); memcpy(pk + 13, xy, 8); ((void (*)(void *, int))(b + 0x2ceab0))(pk, 21); LOG("测试：手上 id %u 与背包里 id %u（格 %u,%u）交换", hid, id, x, y); done = 1; }
+                memcpy(pk + 1, &hid, 4); memcpy(pk + 5, &id, 4); memcpy(pk + 13, xy, 8); ((void (*)(void *, int))(b + DA(0x2ceab0)))(pk, 21); LOG("测试：手上 id %u 与背包里 id %u（格 %u,%u）交换", hid, id, x, y); done = 1; }
             it = *(uint64_t *)(d + 0xb0); }
         if (!done) LOG("测试：没有可交换的（手上没物品 / 背包里没有别的物品）"); }
     // 刚交换到手上的物品要等服务器回执后才放得进去（发 0x1f 后立刻调，没放成；约 0.8 秒后原版按返回同一件就收进去了），
@@ -888,10 +889,10 @@ void dm_actions_pump(void) {
     enum { STOW_TRY = 90 };
     if (atomic_load(&g_stow)) { static int tries, why0; int r = 0, why = 0; uint64_t inv = pl ? *(uint64_t *)(pl + 0x90) : 0, held = inv && *(uint32_t *)inv == 0x01020304 ? *(uint64_t *)(inv + 0x40) : 0, tgt = 0;
         if (!held || *(uint32_t *)held != 4) why = 1;
-        else if (((int (*)(uint64_t))(b + 0x474990))(held) & 1) why = 2;
+        else if (((int (*)(uint64_t))(b + DA(0x474990)))(held) & 1) why = 2;
         else if (!(tgt = pl)) why = 3;
         else { uint64_t d = *(uint64_t *)(held + 0x10); struct { uint64_t pos; uint8_t fixed; } o = {0, 0};
-            r = ((int (*)(uint64_t, uint64_t, int, int, int, void *))(b + 0x3bdb10))(held, tgt, 0, d ? *(uint8_t *)(d + 0x55) : 0xff, 0, &o) & 1; if (!r) why = 4; }
+            r = ((int (*)(uint64_t, uint64_t, int, int, int, void *))(b + DA(0x3bdb10)))(held, tgt, 0, d ? *(uint8_t *)(d + 0x55) : 0xff, 0, &o) & 1; if (!r) why = 4; }
         if (!tries) why0 = why;
         if (r || why == 1 || ++tries >= STOW_TRY) { static const char *const wn[] = { "", "手上没有物品", "物品暂时不可放（main+0x474990）", "取不到目标单位", "背包里找不到位置" };
             LOG("手上物品收进背包：%s（试了 %d 帧；第一帧：%s，最后：%s）", r ? "已放入（已发）" : why == 1 && !tries ? "手上没有物品" : "没放成，物品留在手上", tries + 1, r && !tries ? "直接放成" : wn[why0], r ? "放成" : wn[why]);
@@ -901,16 +902,16 @@ void dm_actions_pump(void) {
     if (atomic_exchange(&g_test_hold, 0) && pl) { uint64_t inv = *(uint64_t *)(pl + 0x90), it0 = inv && *(uint32_t *)inv == 0x01020304 ? *(uint64_t *)(inv + 0x10) : 0, it; int done = 0;
         for (int want = 0; want <= 4 && !done; want += 4) { it = it0;   // 先找背包（页 0），没有再找大箱子（页 4；人不在箱子旁时服务端不认） | Look in the inventory first (page 0), and if none then in the stash (page 4; the server does not accept it when the player is not next to the stash)
         for (int k = 0; it && k < 512 && !done; k++) { uint64_t d = *(uint64_t *)(it + 0x10), pp = *(uint64_t *)(it + 0x38); if (!d) break;
-            if (*(uint32_t *)(it + 0xc) == 0 && *(uint8_t *)(d + 0x55) == want && pp && ((int (*)(uint64_t))(b + 0x576c60))(it)) { uint8_t pk[17] = {0x19}; uint32_t id = *(uint32_t *)(it + 8), x = *(uint32_t *)(pp + 0x10), y = *(uint32_t *)(pp + 0x14), pg = *(uint8_t *)(d + 0x55);
-                memcpy(pk + 1, &id, 4); memcpy(pk + 5, &x, 4); memcpy(pk + 9, &y, 4); memcpy(pk + 13, &pg, 4); ((void (*)(void *, int))(b + 0x2ceab0))(pk, 17); ((void (*)(uint64_t))(b + 0x4747b0))(it); LOG("测试：拿起物品 id %u（页 %u 格 %u,%u）", id, pg, x, y); done = 1; }
+            if (*(uint32_t *)(it + 0xc) == 0 && *(uint8_t *)(d + 0x55) == want && pp && ((int (*)(uint64_t))(b + DA(0x576c60)))(it)) { uint8_t pk[17] = {0x19}; uint32_t id = *(uint32_t *)(it + 8), x = *(uint32_t *)(pp + 0x10), y = *(uint32_t *)(pp + 0x14), pg = *(uint8_t *)(d + 0x55);
+                memcpy(pk + 1, &id, 4); memcpy(pk + 5, &x, 4); memcpy(pk + 9, &y, 4); memcpy(pk + 13, &pg, 4); ((void (*)(void *, int))(b + DA(0x2ceab0)))(pk, 17); ((void (*)(uint64_t))(b + DA(0x4747b0)))(it); LOG("测试：拿起物品 id %u（页 %u 格 %u,%u）", id, pg, x, y); done = 1; }
             it = *(uint64_t *)(d + 0xb0); } }
         if (!done) LOG("测试：背包里没有能卖的物品可拿"); }
     // 测试动作：不经「拿到手上」，直接把玩家背包里或穿着的第一件能卖的物品卖给当前商人——与 dm_shop_sell_cursor 调的是同一个交易函数、同样的参数，只是物品来源不同
     // Test action: without going through "pick up into hand", directly sell the first sellable item in the player's inventory or worn to the current vendor -- it calls the same trade function with the same arguments as dm_shop_sell_cursor, only the item source differs
     if (atomic_exchange(&g_test_sell, 0) && pl) { uint64_t inv = *(uint64_t *)(pl + 0x90), it = inv && *(uint32_t *)inv == 0x01020304 ? *(uint64_t *)(inv + 0x10) : 0; int done = 0;
         for (int k = 0; it && k < 512 && !done; k++) { uint64_t d = *(uint64_t *)(it + 0x10); if (!d) break;
-            if (s.open && (*(uint32_t *)(it + 0xc) == 1 || (*(uint32_t *)(it + 0xc) == 0 && *(uint8_t *)(d + 0x55) == 0)) && ((int (*)(uint64_t))(b + 0x576c60))(it)) { uint64_t npc = ((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + 0x45f5f0))((uint64_t)(uintptr_t)(b + 0x2d607a0), *(uint32_t *)(b + 0x2d5ebfc) & 0x7f, *(uint32_t *)(b + 0x2d5ebfc), 1);
-                int pr = npc ? ((int (*)(uint64_t, uint64_t, int, uint64_t, int, int))(b + 0x572ec0))(pl, it, *(uint8_t *)(b + 0x2d20b88), *(uint64_t *)(b + 0x2d5ec18), *(int16_t *)(npc + 4), 1) : 0;
+            if (s.open && (*(uint32_t *)(it + 0xc) == 1 || (*(uint32_t *)(it + 0xc) == 0 && *(uint8_t *)(d + 0x55) == 0)) && ((int (*)(uint64_t))(b + DA(0x576c60)))(it)) { uint64_t npc = ((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + DA(0x45f5f0)))((uint64_t)(uintptr_t)(b + DA(0x2d607a0)), *(uint32_t *)(b + DA(0x2d5ebfc)) & 0x7f, *(uint32_t *)(b + DA(0x2d5ebfc)), 1);
+                int pr = npc ? ((int (*)(uint64_t, uint64_t, int, uint64_t, int, int))(b + DA(0x572ec0)))(pl, it, *(uint8_t *)(b + DA(0x2d20b88)), *(uint64_t *)(b + DA(0x2d5ec18)), *(int16_t *)(npc + 4), 1) : 0;
                 int r = trade(pl, it, 1, 0, 1, 0); LOG("测试：直接卖物品 id %u（模式 %u，卖价 %d，身上 %d）→ %d", *(uint32_t *)(it + 8), *(uint32_t *)(it + 0xc), pr, s.gold, r); done = 1; }
             it = *(uint64_t *)(d + 0xb0); }
         if (!done) LOG("测试：没有能卖的物品 / 商人页没开"); }

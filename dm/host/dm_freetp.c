@@ -19,6 +19,7 @@
 //     so during the call skill chain +0x10 (right-click skill) is temporarily pointed at 411 and put back after the call, leaving the right-click skill the player chose unchanged. Target point = at the feet.
 //   - In town (town standing mode 5), when dead, or while casting, the original game refuses the cast (tapping again while casting returns 1 and no second portal appears).
 #include "hle.h"
+#include "dm_port.h"
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -32,7 +33,7 @@ void dm_tp_request(void) { atomic_store(&g_req, 1); }   // 前端（任意线程
 // In the skill table of the player's data version (unit +0x1bd: 2 = 2.x-era save, 3 = 3.x), find the row with 'server execute = 109 and available in this version (bit 2 of +0x25)'; returns -1 if there is none
 static int tp_skill_id(uint8_t *mb, uint64_t player) {
     uint8_t ver = *(uint8_t *)(player + 0x1bd); if (ver < 1 || ver > 3) return -1;
-    uint64_t T = *(uint64_t *)(mb + 0x2d64a18 + (uint64_t)ver * 16); if (!T) return -1;
+    uint64_t T = *(uint64_t *)(mb + DA(0x2d64a18) + (uint64_t)ver * 16); if (!T) return -1;
     uint64_t arr = *(uint64_t *)(T + 0x11e8), cnt = *(uint64_t *)(T + 0x11f0);
     if (arr && cnt > SK_TP_V3 && *(uint16_t *)(arr + SK_TP_V3 * 0x2ec + 0x4e) == SRVDO_TP && (*(uint8_t *)(arr + SK_TP_V3 * 0x2ec + 0x25) & 4)) return SK_TP_V3;
     for (uint64_t i = 0; arr && i < cnt; i++) if (*(uint16_t *)(arr + i * 0x2ec + 0x4e) == SRVDO_TP && (*(uint8_t *)(arr + i * 0x2ec + 0x25) & 4)) return (int)i;
@@ -58,7 +59,7 @@ static int tp_skill_id(uint8_t *mb, uint64_t player) {
 static void grant(uint8_t *mb, uint64_t unit, int srv) {   // 这个单位的技能链上没有 411 就挂上（原版不扣技能点的加技能 main+0x7bf010） | If this unit's skill chain has no 411, attach it (the original add-skill routine that does not deduct skill points, main+0x7bf010)
     int sk = tp_skill_id(mb, unit); if (sk < 0) return;
     uint64_t sl = *(uint64_t *)(unit + 0x100); for (uint64_t n = sl ? *(uint64_t *)sl : 0, k = 0; n && k < 512; n = *(uint64_t *)(n + 8), k++) { uint64_t rec = *(uint64_t *)n; if (rec && *(int16_t *)rec == sk) return; }
-    uint64_t nd = ((uint64_t (*)(uint64_t, int))(mb + 0x7bf010))(unit, sk); static int lg; if (lg++ < 8) LOG("免费回城：%s玩家技能链挂上回城技能 %d → %s", srv ? "服务端" : "客户端", sk, nd ? "成" : "【红】失败");
+    uint64_t nd = ((uint64_t (*)(uint64_t, int))(mb + DA(0x7bf010)))(unit, sk); static int lg; if (lg++ < 8) LOG("免费回城：%s玩家技能链挂上回城技能 %d → %s", srv ? "服务端" : "客户端", sk, nd ? "成" : "【红】失败");
 }
 // ZR 这一格现在是不是空的：面 → 格表 main+0x2d13cbc（6 × {逻辑键, 普通格, 替代格}，ZR 的逻辑键 0x800）、格 → 技能表 main+0x2d5f0c0（每格 28 字节，首 4 字节技能号；武器第二组在 +16 格），
 // 读法同前端的技能格快照（dm/ios/Sources/dm_touch_game_bridge.c）。[0] = 没按 ZL 时 ZR 用的那格，[1] = 按着 ZL 时的那格
@@ -79,8 +80,8 @@ void dm_freetp_client_step(uint8_t *mb, uint64_t pl) {   // 游戏主线程每�
     if (!mb || !pl) { atomic_store(&g_zr_free[0], 0); atomic_store(&g_zr_free[1], 0); return; }
     grant(mb, pl, 0);
     int dm_swapskill_wset(void); int fr[2] = { 0, 0 }; uint32_t ids[2] = { 0, 0 }, ids2[2] = { 0, 0 };
-    for (int i = 0; i < 6; i++) { const uint8_t *e = mb + 0x2d13cbc + 12 * i; uint32_t lg, sl[2]; memcpy(&lg, e, 4); memcpy(sl, e + 4, 8); if (lg != 0x800) continue;
-        for (int k = 0; k < 2; k++) if (sl[k] < 12) { memcpy(&ids[k], mb + 0x2d5f0c0 + (uint64_t)sl[k] * 28, 4); memcpy(&ids2[k], mb + 0x2d5f0c0 + (uint64_t)(16 + sl[k]) * 28, 4);
+    for (int i = 0; i < 6; i++) { const uint8_t *e = mb + DA(0x2d13cbc) + 12 * i; uint32_t lg, sl[2]; memcpy(&lg, e, 4); memcpy(sl, e + 4, 8); if (lg != 0x800) continue;
+        for (int k = 0; k < 2; k++) if (sl[k] < 12) { memcpy(&ids[k], mb + DA(0x2d5f0c0) + (uint64_t)sl[k] * 28, 4); memcpy(&ids2[k], mb + DA(0x2d5f0c0) + (uint64_t)(16 + sl[k]) * 28, 4);
             fr[k] = ids[k] == ZR_EMPTY && ids2[k] == ZR_EMPTY; } }
     static uint32_t last[4] = { 1, 1, 1, 1 }; if (ids[0] != last[0] || ids[1] != last[1] || ids2[0] != last[2] || ids2[1] != last[3]) { last[0] = ids[0]; last[1] = ids[1]; last[2] = ids2[0]; last[3] = ids2[1];
         LOG("免费回城：ZR 这一格绑的技能 I 组 %d / II 组 %d（按着 ZL：%d / %d；当前武器组 %d）→ ZR %s，ZL+ZR %s", (int)ids[0], (int)ids2[0], (int)ids[1], (int)ids2[1], dm_swapskill_wset(),
@@ -97,18 +98,18 @@ void dm_freetp_server_step(uint8_t *mb, uint64_t G, uint64_t player) {   // 服�
     uint32_t pm = *(uint32_t *)(player + 0xc); if (pm == 0 || pm == 17) { LOG("免费回城：玩家死了，不开"); return; }
     int sk = tp_skill_id(mb, player);
     if (sk < 0) {   // 2.x 时代存档（数据版本 2）：那套原版数据里没有不要书的回城技能（411 行是空的、全表没有执行函数 109）——直接调这个技能的两步，门与规则照原版，但没有施法动作 | 2.x-era saves (data version 2): that set of original-game data has no town portal skill that needs no tome (row 411 is empty, and no row in the table has execute function 109) -- call the two steps of this skill directly; the portal and the rules follow the original game, but there is no cast animation
-        int ok = ((int (*)(uint64_t, uint64_t, int))(mb + 0x64c8e0))(G, player, SK_TP_V3) & 1;
-        if (ok) ((void (*)(uint64_t, uint64_t))(mb + 0x64ce50))(G, player);
+        int ok = ((int (*)(uint64_t, uint64_t, int))(mb + DA(0x64c8e0)))(G, player, SK_TP_V3) & 1;
+        if (ok) ((void (*)(uint64_t, uint64_t))(mb + DA(0x64ce50)))(G, player);
         LOG("免费回城：数据版本 %u 没有回城技能，直接建门 + 连门 → %s", *(uint8_t *)(player + 0x1bd), ok ? "已开门" : "原版不让开（城里等）");
         return;
     }
     uint64_t sl = *(uint64_t *)(player + 0x100), node = 0;
     for (uint64_t n = sl ? *(uint64_t *)sl : 0, k = 0; n && k < 512 && !node; n = *(uint64_t *)(n + 8), k++) { uint64_t rec = *(uint64_t *)n; if (rec && *(int16_t *)rec == sk) node = n; }
-    int added = 0; if (!node) { node = ((uint64_t (*)(uint64_t, int))(mb + 0x7bf010))(player, sk); added = 1; }
+    int added = 0; if (!node) { node = ((uint64_t (*)(uint64_t, int))(mb + DA(0x7bf010)))(player, sk); added = 1; }
     if (!node) { LOG("【红】免费回城：给玩家加回城技能 %d 失败", sk); return; }
     uint64_t pp = *(uint64_t *)(player + 0x38); int x = pp ? *(uint16_t *)(pp + 2) : 0, y = pp ? *(uint16_t *)(pp + 6) : 0;
     uint64_t old_r = sl ? *(uint64_t *)(sl + 0x10) : 0; if (sl) *(uint64_t *)(sl + 0x10) = node;
-    int r = ((int (*)(uint64_t, uint64_t, int, int, int, uint64_t))(mb + 0x6e77f0))(G, player, x, y, 1, node);
+    int r = ((int (*)(uint64_t, uint64_t, int, int, int, uint64_t))(mb + DA(0x6e77f0)))(G, player, x, y, 1, node);
     if (sl) *(uint64_t *)(sl + 0x10) = old_r;
     uint32_t pm2 = *(uint32_t *)(player + 0xc);   // 开始施法 = 模式变成 10（施法）；返回值在城里也是 0，不能当判据 | Cast started = mode becomes 10 (casting); the return value is also 0 in town, so it cannot be used as the criterion
     LOG("免费回城：%s回城技能 %d，脚下 %d,%d → %s（返回 %d，模式 %u → %u）", added ? "加上" : "已有", sk, x, y, pm2 == 10 && pm != 10 ? "开始施法" : "原版没放（城里 / 正在施法等）", r, pm, pm2);

@@ -10,18 +10,19 @@
 #include <stdint.h>
 #include <string.h>
 
-enum {
-    DM_VT_TEXT = 0x20ba4c8,      // 文字框：串 +0x88 / 长 +0x90，字色 +0xbc | text box: string +0x88 / length +0x90, text color +0xbc
-    DM_VT_INPUT = 0x20b8718,     // 输入框：正式文字串 +0x558 | input box: committed text string +0x558
-    DM_VT_NUMINPUT = 0x20b91c0,  // 数字输入框 | numeric input box
-    DM_VT_TOGGLE = 0x20bc110,    // 勾选框 / 子页签（ToggleButtonWidget）：勾上 +0xa88，四个帧号 +0x6e8.. ，此刻的帧 +0x610 | checkbox / sub-tab (ToggleButtonWidget): checked +0xa88, four frame ids at +0x6e8.., current frame +0x610
-    DM_VT_TABBAR = 0x20ba3a8,    // 页签条（TabBarWidget） | tab bar (TabBarWidget)
-    DM_VT_SLOT = 0x2089fa0,      // 物品格：部位号 +0x5d8、属主 +0x5c8 | item slot: body location +0x5d8, owner +0x5c8
-    DM_VT_SLOT_B = 0x2089ab8,    // 物品格（另一种，dm_actions.c / dm_runeword.c 认的） | item slot (another kind, recognized by dm_actions.c / dm_runeword.c)
-    DM_VT_SLOT_C = 0x2088fc8,    // 物品格（dm_cursor_item.c 认的第三种） | item slot (the third kind, recognized by dm_cursor_item.c)
-    DM_VT_IMAGE = 0x20b8650,     // 图片控件：此刻的帧 +0x90（宿主实读：编年史页的 Img） | image widget: current frame +0x90 (read on the host: Img on the Chronicle page)
-    DM_VT_BUTTON = 0x20b7b00,    // 按钮：四个帧号 +0x6e8..，此刻的帧 +0x610（宿主实读：秘境选层页的 TouchRF_M1） | button: four frame ids at +0x6e8.., current frame +0x610 (read on the host: TouchRF_M1 on the Greater Rift level select page)
-};
+#include "dm_port.h"
+// 虚表值按 1.0.34 登记，DA() 换成当前版本的（dm_port.h） | vtables registered at 1.0.34, DA() translates them to the current build
+#define DM_VT_TEXT DA(0x20ba4c8)  // 文字框：串 +0x88 / 长 +0x90，字色 +0xbc | text box: string +0x88 / length +0x90, text color +0xbc
+#define DM_VT_INPUT DA(0x20b8718)  // 输入框：正式文字串 +0x558 | input box: committed text string +0x558
+#define DM_VT_NUMINPUT DA(0x20b91c0)  // 数字输入框 | numeric input box
+#define DM_VT_TOGGLE DA(0x20bc110)  // 勾选框 / 子页签（ToggleButtonWidget）：勾上 +0xa88，四个帧号 +0x6e8.. ，此刻的帧 +0x610 | checkbox / sub-tab (ToggleButtonWidget): checked +0xa88, four frame ids at +0x6e8.., current frame +0x610
+#define DM_VT_TABBAR DA(0x20ba3a8)  // 页签条（TabBarWidget） | tab bar (TabBarWidget)
+#define DM_VT_SLOT DA(0x2089fa0)  // 物品格：部位号 +0x5d8、属主 +0x5c8 | item slot: body location +0x5d8, owner +0x5c8
+#define DM_VT_SLOT_B DA(0x2089ab8)  // 物品格（另一种，dm_actions.c / dm_runeword.c 认的） | item slot (another kind, recognized by dm_actions.c / dm_runeword.c)
+#define DM_VT_SLOT_C DA(0x2088fc8)  // 物品格（dm_cursor_item.c 认的第三种） | item slot (the third kind, recognized by dm_cursor_item.c)
+#define DM_VT_IMAGE DA(0x20b8650)  // 图片控件：此刻的帧 +0x90（宿主实读：编年史页的 Img） | image widget: current frame +0x90 (read on the host: Img on the Chronicle page)
+#define DM_VT_BUTTON DA(0x20b7b00)  // 按钮：四个帧号 +0x6e8..，此刻的帧 +0x610（宿主实读：秘境选层页的 TouchRF_M1） | button: four frame ids at +0x6e8.., current frame +0x610 (read on the host: TouchRF_M1 on the Greater Rift level select page)
+
 
 static inline uint64_t dm_widget_vt(const uint8_t *base, uint64_t w) { return w && base ? *(const uint64_t *)(uintptr_t)w - (uint64_t)(uintptr_t)base : 0; }
 static inline int dm_widget_is(const uint8_t *base, uint64_t w, uint64_t vt) { return w && base && dm_widget_vt(base, w) == vt; }

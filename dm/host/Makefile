@@ -60,6 +60,7 @@ SRC=\
 	dm_pages.c \
 	dm_potpick.c \
 	dm_pouch.c \
+	dm_port.c \
 	dm_cloudmerge.c \
 	dm_respec.c \
 	dm_rift.c \

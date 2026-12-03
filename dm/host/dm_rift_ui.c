@@ -9,6 +9,7 @@
 // While the panel is open the original single-player pause is used (same as the pause menu, see pause_set): the world stops, nameplates / minimap markers are not drawn.
 // Widgets are written the same way as in dm_kills.c (find by name, move rectangles, change text), writing only our own Touch* widgets.
 #include <stdatomic.h>
+#include "dm_port.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,7 +35,7 @@ static uint64_t find(uint64_t w, const char *name, int dep) {
     for (uint64_t i = 0; i < n; i++) { uint64_t r = find(*(uint64_t *)(ch + 8 * i), name, dep + 1); if (r) return r; }
     return 0;
 }
-static uint64_t panel_named(const char *nm) { uint8_t *b = rb(); uint64_t root = b ? *(uint64_t *)(b + 0x2f05458) : 0; return root ? dm_ui_top(root, nm) : 0; }   // 面板是界面根的直接子控件（dm_widget.h） | Panels are direct children of the UI root (dm_widget.h)
+static uint64_t panel_named(const char *nm) { uint8_t *b = rb(); uint64_t root = b ? *(uint64_t *)(b + DA(0x2f05458)) : 0; return root ? dm_ui_top(root, nm) : 0; }   // 面板是界面根的直接子控件（dm_widget.h） | Panels are direct children of the UI root (dm_widget.h)
 static uint64_t panel(void) { return panel_named("MessageLogPanel"); }
 static int panel_up(void) { uint64_t p = panel(); return p && *(uint8_t *)(uintptr_t)(p + 0x51); }   // 面板可见字节 +0x51（原版暂停判定读 BugPanel 也是它） | Panel visible byte +0x51 (the original pause check also reads this for BugPanel)
 static uint64_t body(void) { uint64_t cp = panel(), bd = cp ? find(cp, "TouchRift", 1) : 0; return bd ? find(bd, "TouchRF_Body", 0) : 0; }
@@ -42,8 +43,8 @@ static uint64_t body(void) { uint64_t cp = panel(), bd = cp ? find(cp, "TouchRif
 // 暂停菜单开着时原版置的就是 +0x2d5ff51。面板开着置 1、关了写回 0（只在我们置过时写回）。暂停帧不跑服务端收包与拍：开始 / 继续在关面板之后执行，放弃要先放开暂停（服务端拍里才换页）
 // The original single-player pause: the main loop at 0x2c14a0–0x2c1518 takes the paused frame when "single-player (game type [main+0x2d20b8c] == 0) and UI state bytes [main+0x2d5ff51] | [main+0x2d5ff67] non-zero";
 // +0x2d5ff51 is exactly what the original game sets while the pause menu is open. Set to 1 while the panel is open and written back to 0 when closed (only if we set it). Paused frames do not run the server packet receive or ticks: start / continue execute after the panel closes, and abandon must release the pause first (the page is only switched in the server tick)
-static void pause_set(int on) { static int mine; uint8_t *b = rb(); if (!b) return; volatile uint8_t *f = b + 0x2d5ff51;
-    if (on && !mine && *(uint32_t *)(b + 0x2d20b8c) == 0 && !*f) { *f = 1; mine = 1; LOG("大秘境面板：开着，走原版单机暂停（界面状态 +9 置 1）"); }
+static void pause_set(int on) { static int mine; uint8_t *b = rb(); if (!b) return; volatile uint8_t *f = b + DA(0x2d5ff51);
+    if (on && !mine && *(uint32_t *)(b + DA(0x2d20b8c)) == 0 && !*f) { *f = 1; mine = 1; LOG("大秘境面板：开着，走原版单机暂停（界面状态 +9 置 1）"); }
     else if (!on && mine) { mine = 0; *f = 0; LOG("大秘境面板：已关，放开暂停"); } }
 // 门的头顶名牌不许压在面板上。名牌 = 界面根绘制 main+0xb0d028 每帧调 main+0x455a80(单位)，三路来源：目标槽（main+0x2082c90 + 玩家号 × 16，0xb0d140）、交互目标、输入管理器的单位；
 // 后两路只在模态面板计数 [main+0x2d12740] == 0 时画（0xb0d15c），计数非 0 时目标更新 0x2f4320 也转去清目标槽（0x2f4384）。暂停字节不在这条链上（Mac 截图：置了暂停名牌照画）。
@@ -51,14 +52,14 @@ static void pause_set(int on) { static int mine; uint8_t *b = rb(); if (!b) retu
 // The door's overhead nameplate must not cover the panel. Nameplate = the UI root draw main+0xb0d028 calls main+0x455a80(unit) every frame, from three sources: the target slot (main+0x2082c90 + player number × 16, 0xb0d140), the interaction target, and the input manager's unit;
 // the latter two are drawn only when the modal panel count [main+0x2d12740] == 0 (0xb0d15c), and when the count is non-zero the target update 0x2f4320 also switches to clearing the target slot (0x2f4384). The pause byte is not on this chain (Mac screenshot: with pause set the nameplate is still drawn).
 // Count +1 while the panel is open, −1 when closed (decrement only if we incremented; the original game's 48 write sites are all plus or minus 1 too); on the frame of the increment call the original slot clear main+0x2f3e40(player number, 0) (whether the target update runs in paused frames was not made clear by reading the code)
-static void plate_hide(int on) { static int mine; uint8_t *b = rb(); if (!b) return; volatile int32_t *c = (volatile int32_t *)(b + 0x2d12740);
-    if (on && !mine) { mine = 1; LOG("大秘境面板：模态面板计数 %d → %d，清目标槽（名牌不画）", *c, *c + 1); *c += 1; ((void (*)(uint32_t, uint64_t))(b + 0x2f3e40))(*(uint32_t *)(b + 0x2d20e4c), 0); }
+static void plate_hide(int on) { static int mine; uint8_t *b = rb(); if (!b) return; volatile int32_t *c = (volatile int32_t *)(b + DA(0x2d12740));
+    if (on && !mine) { mine = 1; LOG("大秘境面板：模态面板计数 %d → %d，清目标槽（名牌不画）", *c, *c + 1); *c += 1; ((void (*)(uint32_t, uint64_t))(b + DA(0x2f3e40)))(*(uint32_t *)(b + DA(0x2d20e4c)), 0); }
     else if (!on && mine) { mine = 0; *c -= 1; LOG("大秘境面板：模态面板计数放回 %d", *c); } }
 static void rect(uint64_t w, int x, int y) { if (!w) return; int32_t *r = (int32_t *)(w + 0x70); if (r[0] == x && r[1] == y) return; r[0] = x; r[1] = y; ((void (*)(uint64_t))*(uint64_t *)(*(uint64_t *)w + 0x10))(w); }
 static void text(uint64_t w, const char *s) {   // 同 dm_kills.c kb_text：文字控件（虚表 main+0x20ba4c8），串 +0x88 / 长 +0x90，改完 main+0xadc434 重排；字没变不写 | Same as kb_text in dm_kills.c: text widget (vtable main+0x20ba4c8), string +0x88 / length +0x90, re-layout with main+0xadc434 after changing; not written if the text is unchanged
-    uint8_t *b = rb(); if (!w || *(uint64_t *)w - (uint64_t)(uintptr_t)b != 0x20ba4c8) return;
+    uint8_t *b = rb(); if (!w || *(uint64_t *)w - (uint64_t)(uintptr_t)b != DA(0x20ba4c8)) return;
     size_t n = strlen(s); if (*(uint64_t *)(w + 0x90) == n && !memcmp(*(const char **)(w + 0x88), s, n)) return;
-    ((void *(*)(uint64_t, const char *, uint64_t))(b + 0x136e5c))(w + 0x88, s, n); ((void (*)(uint64_t))(b + 0xadc434))(w);
+    ((void *(*)(uint64_t, const char *, uint64_t))(b + DA(0x136e5c)))(w + 0x88, s, n); ((void (*)(uint64_t))(b + DA(0xadc434)))(w);
 }
 // 按钮置灰：按钮控件四个帧号 +0x6e8 常态 / +0x6ec 按下 / +0x6f0 悬停 / +0x6f4 禁用，此刻的帧 +0x610（宿主读：两种帧号配置的按钮逐字段对过）。
 // 置灰 = 四个都换成禁用帧（原值存着，恢复时写回）；点按照常发消息，宿主在边界不动层数
@@ -92,7 +93,7 @@ static void merc_lock_pump(void) {
     // 只读原版控件，不拦这一下（格子是空的，原版自己不会做什么）；副手格不在这六格里，不弹
     // When not unlocked, moving the controller cursor onto one of these six cells pops up a one-line hint (touch taps / drags pop it in the touch layer by hit result, dm_cursor.c ui_classify): it pops once when the UI's focus widget [UI root+0xd0]+0x190 / hover widget +0x178 lands on one of the cells and it is not the same cell as in the previous frame.
     // Only reads original widgets and does not block the press (the cell is empty, and the original game does nothing by itself); the off-hand cell is not among these six and gets no hint
-    if (lock) { static dm_wref last; uint8_t *b = rb(); uint64_t pm = b ? *(uint64_t *)(b + 0x2f05458) : 0, fm = pm ? *(uint64_t *)(uintptr_t)(pm + 0xd0) : 0, cur = 0;
+    if (lock) { static dm_wref last; uint8_t *b = rb(); uint64_t pm = b ? *(uint64_t *)(b + DA(0x2f05458)) : 0, fm = pm ? *(uint64_t *)(uintptr_t)(pm + 0xd0) : 0, cur = 0;
         for (int c = 0; fm && c < 2 && !cur; c++) { uint64_t w = *(uint64_t *)(uintptr_t)(fm + (c ? 0x178 : 0x190)); const char *nm = w ? *(const char **)(uintptr_t)(w + 8) : NULL;
             if (!nm || strncmp(nm, "slot_", 5) || !dm_widget_is_slot(b, w) || *(uint32_t *)(uintptr_t)(w + 0x5c8) != 1) continue;   // +0x5c8（属主）是物品格专有字段：先核类。指针本身不会悬空——原版控件析构（main+0xabee7c → 0xabdf4c）会把焦点管理器里指向自己的 +0x190 / +0x178 清掉 | +0x5c8 (owner) is an item-slot-only field: check the class first. The pointer itself cannot dangle: the game's widget destructor (main+0xabee7c → 0xabdf4c) clears the focus manager's +0x190 / +0x178 that point to it
             for (unsigned i = 0; i < sizeof k / sizeof *k; i++) if (!strcmp(nm + 5, k[i].n + 14)) cur = w; }
@@ -102,7 +103,7 @@ static void merc_lock_pump(void) {
     // The six new item cells (slot_<body location> that we add in the layout, original item cell widgets): the original mercenary panel's initialization fills in the "body location number" (widget +0x5d8: head 1 / torso 3 / right hand 4 / left hand 5) and the cell size (+0x5b8, two 32-bit values = 98) only for the four cells it knows,
     // for the six we add these two are 0, so the widget does not know which mercenary body location's item to draw (the client mercenary has these items on it, yet the cells are empty -- measured). Filled in once each time the panel is built, with the values of the same-named cells in the player inventory panel (2 / 6 / 7 / 8 / 9 / 10)
     { static const struct { const char *n; uint32_t loc; } sl[] = { { "slot_neck", 2 }, { "slot_right_hand", 6 }, { "slot_left_hand", 7 }, { "slot_belt", 8 }, { "slot_feet", 9 }, { "slot_gloves", 10 } };
-      for (unsigned i = 0; i < sizeof sl / sizeof *sl; i++) { uint64_t w = find(p, sl[i].n, 0); if (!w || *(uint64_t *)w - (uint64_t)(uintptr_t)rb() != 0x2089fa0 || *(uint32_t *)(uintptr_t)(w + 0x5d8) == sl[i].loc) continue;
+      for (unsigned i = 0; i < sizeof sl / sizeof *sl; i++) { uint64_t w = find(p, sl[i].n, 0); if (!w || *(uint64_t *)w - (uint64_t)(uintptr_t)rb() != DA(0x2089fa0) || *(uint32_t *)(uintptr_t)(w + 0x5d8) == sl[i].loc) continue;
           *(uint32_t *)(uintptr_t)(w + 0x5d8) = sl[i].loc; *(uint64_t *)(uintptr_t)(w + 0x5b8) = 0x6200000062ull; LOG("佣兵装备位：面板里的 %s 补上部位号 %u", sl[i].n, sl[i].loc); } }
 }
 void dm_rift_ui_pump(void) {

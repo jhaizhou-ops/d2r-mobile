@@ -17,6 +17,7 @@
 //   Text widget color +0xbc / +0xc0 / +0xc4 (red / green / blue, 32 bits each; layout fontColor, byte-by-byte diff). This text widget does not understand ÿc color codes (it draws them literally).
 //   Checkbox +0xa88 checked flag, +0x6e8.. four frame numbers, +0x610 current frame (dm_custom.c); the dropdown's built-in text widget is embedded at +0x718 (dm_kills.c kb_sort); text widget string +0x88 / length +0x90, re-layout with main+0xadc434 after changing.
 #include <ctype.h>
+#include "dm_port.h"
 #include <stdatomic.h>
 #include <time.h>
 #include <stdint.h>
@@ -68,22 +69,22 @@ static void vu_move(uint64_t w, int x, int y) { if (!vu_guard(w, "挪位置")) r
 static void vu_image(uint8_t *b, uint64_t w, const char *path) {
     if (!vu_guard(w, "换图")) return; struct { char *p; uint64_t n, cap; char buf[0xa0]; } s; size_t n = strlen(path); if (n >= sizeof s.buf) return;
     memcpy(s.buf, path, n + 1); s.p = s.buf; s.n = n; s.cap = (sizeof s.buf - 1) | 1ull << 63;
-    ((void (*)(uint64_t, void *))(b + 0xac1704))(w, &s);
+    ((void (*)(uint64_t, void *))(b + DA(0xac1704)))(w, &s);
 }
 static void vu_text(uint8_t *b, uint64_t w, const char *s) {   // 文字控件（虚表 main+0x20ba4c8）改字；没变不写（同 dm_kills.c kb_text） | Change a text widget's text (vtable main+0x20ba4c8); no write if unchanged (same as dm_kills.c kb_text)
-    if (!vu_guard(w, "改字") || *(uint64_t *)w - (uint64_t)(uintptr_t)b != 0x20ba4c8) return;
+    if (!vu_guard(w, "改字") || *(uint64_t *)w - (uint64_t)(uintptr_t)b != DA(0x20ba4c8)) return;
     size_t n = strlen(s); if (*(uint64_t *)(w + 0x90) == n && !memcmp(*(const char **)(w + 0x88), s, n)) return;
-    ((void *(*)(uint64_t, const char *, uint64_t))(b + 0x136e5c))(w + 0x88, s, n); ((void (*)(uint64_t))(b + 0xadc434))(w);
+    ((void *(*)(uint64_t, const char *, uint64_t))(b + DA(0x136e5c)))(w + 0x88, s, n); ((void (*)(uint64_t))(b + DA(0xadc434)))(w);
 }
 static int vu_is(uint64_t w, uint64_t vt);
 static void vu_frame(uint64_t w, int f) {   // 图片控件换帧（+0x90 此刻的帧）；只写我们自己的控件 | Change an image widget's frame (+0x90 current frame); only writes our own widgets
     if (!w || !vu_guard(w, "换帧") || !vu_is(w, DM_VT_IMAGE) || *(int32_t *)(w + 0x90) == f) return; *(int32_t *)(w + 0x90) = f;
 }
 static void vu_color(uint8_t *b, uint64_t w, int r, int g, int bl) {   // 文字控件改字色（+0xbc 起 RGB 三个 32 位）；变了才重排 | Change a text widget's color (three 32-bit RGB values from +0xbc); re-layout only when changed
-    if (!vu_guard(w, "改字色") || *(uint64_t *)w - (uint64_t)(uintptr_t)b != 0x20ba4c8) return; int32_t *c = (int32_t *)(w + 0xbc); if (c[0] == r && c[1] == g && c[2] == bl) return;
-    c[0] = r; c[1] = g; c[2] = bl; ((void (*)(uint64_t))(b + 0xadc434))(w);
+    if (!vu_guard(w, "改字色") || *(uint64_t *)w - (uint64_t)(uintptr_t)b != DA(0x20ba4c8)) return; int32_t *c = (int32_t *)(w + 0xbc); if (c[0] == r && c[1] == g && c[2] == bl) return;
+    c[0] = r; c[1] = g; c[2] = bl; ((void (*)(uint64_t))(b + DA(0xadc434)))(w);
 }
-static const char *vu_str(uint8_t *b, const char *key) { struct { const char *k; uint64_t n; } s = { key, strlen(key) }; const char *r = dm_untag(((const char *(*)(void *))(b + 0x7f5630))(&s)); return r && *r ? r : key; }   // 取本地化串（跳过西语串首的性别标记）（旧译名开着时游戏自己换） | Get the localized string (skipping the gender marker at the start of Spanish strings) (the game swaps it itself when old names are on)
+static const char *vu_str(uint8_t *b, const char *key) { struct { const char *k; uint64_t n; } s = { key, strlen(key) }; const char *r = dm_untag(((const char *(*)(void *))(b + DA(0x7f5630)))(&s)); return r && *r ? r : key; }   // 取本地化串（跳过西语串首的性别标记）（旧译名开着时游戏自己换） | Get the localized string (skipping the gender marker at the start of Spanish strings) (the game swaps it itself when old names are on)
 // 格子里只写名字本身：开了「物品注释」（自定义页，annot_strings.py）时名字串是多行「[范围行\n]ÿc2点评\n<名字色>名字」（游戏倒着画，最后一行在最上面），
 // 取最后一行、去掉开头的颜色码（ÿc + 一个字符：UTF-8 C3 BF 63，或游戏内部的 U+E07E = EE 81 BE），格子里放不下多行（Mac 上的 iOS 包实测整格被注释占满）
 // Only the name itself goes in the cell: with 「物品注释」(Item Annotations) on (custom page, annot_strings.py) the name string is the multi-line "[range line\
@@ -99,7 +100,9 @@ static const char *vu_name(uint8_t *b, const char *key) {
 // 名字对上而类不对（布局改了类型、重建中的半成品）时按偏移取到的是别的字段。不是就不读不写，记一次红
 // Before reading or writing widget fields by offset, check that it really is that class (vtable offset relative to main): "it is a widget from our own layout" is only today's fact, not an invariant --
 // when the name matches but the class does not (the layout changed the type, or a half-built widget during a rebuild), what is fetched by offset is some other field. If it is not that class, neither read nor write, and report a failure once
-enum { VT_TOGGLE = DM_VT_TOGGLE, VT_TABBAR = DM_VT_TABBAR };   // 勾选框 / 子页签（ToggleButtonWidget）；页签条（TabBarWidget，同 dm_cursor.c） | Checkbox / sub-tab (ToggleButtonWidget); tab bar (TabBarWidget, same as dm_cursor.c)
+#define VT_TOGGLE DM_VT_TOGGLE
+#define VT_TABBAR DM_VT_TABBAR
+/* 原为 enum；虚表值要运行时换算（dm_port.h），改成宏 | was an enum; vtable values are translated at run time (dm_port.h) */   // 勾选框 / 子页签（ToggleButtonWidget）；页签条（TabBarWidget，同 dm_cursor.c） | Checkbox / sub-tab (ToggleButtonWidget); tab bar (TabBarWidget, same as dm_cursor.c)
 static int vu_is(uint64_t w, uint64_t vt) { uint8_t *b = vu_base(); if (!w || !b) return 0; if (dm_widget_is(b, w, vt)) return 1;
     static int n; if (n++ < 10) { const char *nm = *(const char **)(w + 8); LOG("【红】编年史仓库：控件「%s」不是预期的类（虚表 main+0x%llx，应为 0x%llx），不按偏移读写", nm ? nm : "?", (unsigned long long)(*(uint64_t *)w - (uint64_t)(uintptr_t)b), (unsigned long long)vt); }
     return 0; }
@@ -111,7 +114,7 @@ static void vu_toggle(uint64_t w, int on) {   // 同 dm_kills.c kb_toggle（勾�
 // 编年史收录过没有：客户端玩家（main+0x45f9d0([main+0x2d20e4c])）的玩家数据 +0x220 起三张散列表
 // Whether the chronicle has recorded it: three hash tables starting at player data +0x220 of the client player (main+0x45f9d0([main+0x2d20e4c]))
 static int vu_seen(uint8_t *b, int kind, int row) {
-    uint64_t pl = ((uint64_t (*)(uint32_t))(b + 0x45f9d0))(*(uint32_t *)(b + 0x2d20e4c)), pd = pl ? *(uint64_t *)(pl + 0x10) : 0; if (!pd) return 0;
+    uint64_t pl = ((uint64_t (*)(uint32_t))(b + DA(0x45f9d0)))(*(uint32_t *)(b + DA(0x2d20e4c))), pd = pl ? *(uint64_t *)(pl + 0x10) : 0; if (!pd) return 0;
     uint64_t t = pd + 0x220 + (kind == 1 ? 0x20 : 0), nb = *(uint64_t *)t, bk = *(uint64_t *)(t + 8); if (!bk || !nb || (nb & (nb - 1))) return 0;
     uint64_t h = (uint64_t)(uint16_t)row * 0xff51afd7ed558ccdull; h ^= h >> 33; h *= 0xc4ceb9fe1a85ec53ull; h ^= h >> 33;
     for (uint64_t n = *(uint64_t *)(bk + 8 * (h & (nb - 1))), k = 0; n && k < 4096; n = *(uint64_t *)n, k++) if (*(uint32_t *)(n + 8) == (uint32_t)row) return 1;
@@ -188,15 +191,15 @@ static void vu_preview_drop(uint8_t *b, preview_t *h) {   // 同 dm_runeword.c p
     h->d[0] = 1;
 }
 static int vu_desc(uint8_t *b, const vt_row *e, char *out, size_t n) {
-    out[0] = 0; uint8_t ver = *(uint8_t *)(b + 0x2127c48); if (ver < 1 || ver > 3) return 0;
-    uint64_t t = *(uint64_t *)(b + 0x2d64a18 + ver * 16), pl = ((uint64_t (*)(uint32_t))(b + 0x45f9d0))(*(uint32_t *)(b + 0x2d20e4c)); if (!t || !pl) return 0;
+    out[0] = 0; uint8_t ver = *(uint8_t *)(b + DA(0x2127c48)); if (ver < 1 || ver > 3) return 0;
+    uint64_t t = *(uint64_t *)(b + DA(0x2d64a18) + ver * 16), pl = ((uint64_t (*)(uint32_t))(b + DA(0x45f9d0)))(*(uint32_t *)(b + DA(0x2d20e4c))); if (!t || !pl) return 0;
     uint64_t rr = *(uint64_t *)(t + (e->kind ? 0x13e8 : 0x13c8)), rn = *(uint64_t *)(t + (e->kind ? 0x13f0 : 0x13d0)); if (!rr || e->row >= rn) return 0;
     const uint8_t *rec = (const uint8_t *)(rr + (uint64_t)e->row * (e->kind ? 0x15c : 0x1cc));
-    preview_t h = ((preview_t (*)(int, int, int, int))(b + 0x367890))(e->kind ? 1 : 0, e->row, 1, 1);
+    preview_t h = ((preview_t (*)(int, int, int, int))(b + DA(0x367890)))(e->kind ? 1 : 0, e->row, 1, 1);
     if (!h.item) { vu_preview_drop(b, &h); return 0; }
     uint8_t props[16 * 12]; uint64_t np = 0; for (int k = 0; k < (e->kind ? 12 : 9) && *(int32_t *)(rec + 0x98 + 16 * k) >= 0; k++) memcpy(props + 16 * np++, rec + 0x98 + 16 * k, 16);
     struct { uint64_t n; uint8_t has; } cnt = { np, 1 };
-    gstr_t r = ((gstr_t (*)(uint64_t, uint64_t, uint64_t, int, int, int, void *, void *))(b + 0x374f00))(pl, pl, h.item, 0, 1, 0, props, &cnt);
+    gstr_t r = ((gstr_t (*)(uint64_t, uint64_t, uint64_t, int, int, int, void *, void *))(b + DA(0x374f00)))(pl, pl, h.item, 0, 1, 0, props, &cnt);
     size_t k = r.p && r.len < n ? r.len : (r.p ? n - 1 : 0); if (k) memcpy(out, r.p, k); out[k] = 0;
     if (r.p && !(r.cap >> 63)) vu_gfree(b, r.p);
     vu_preview_drop(b, &h);
@@ -240,13 +243,13 @@ static int vu_cell_at(uint64_t vt, int x, int y, int *cell) {   // 视口像素�
 // underneath is the original game's cube container; a tap would hit it, and a hover would bring up the original tooltip of its 「提取」(Withdraw) button (host screenshot: after tapping the bottom cover, 「从上赛季高级储藏箱提取物品」(Extract items from last season's advanced stash) popped up)
 int dm_vault_ui_blocks(int x, int y) {
     if (!dm_vault_ui_over(x, y)) return 0;
-    uint8_t *b = vu_base(); uint64_t root = b ? *(uint64_t *)(b + 0x2f05458) : 0, bk = root ? dm_ui_top(root, "BankExpansionLayout") : 0, vt = bk ? vu_find(bk, "TouchVault", 1) : 0; if (!vt) return 0;
+    uint8_t *b = vu_base(); uint64_t root = b ? *(uint64_t *)(b + DA(0x2f05458)) : 0, bk = root ? dm_ui_top(root, "BankExpansionLayout") : 0, vt = bk ? vu_find(bk, "TouchVault", 1) : 0; if (!vt) return 0;
     static const char *const ours[] = { "TouchV_T0", "TouchV_T1", "TouchV_T2", "TouchV_SearchBg" };
     for (unsigned i = 0; i < sizeof ours / sizeof ours[0]; i++) if (vu_hit(vu_find(vt, ours[i], 1), x, y)) return 0;
     return 1;
 }
 int dm_vault_ui_tap(int x, int y) {
-    uint8_t *b = vu_base(); uint64_t root = b ? *(uint64_t *)(b + 0x2f05458) : 0, bk = root ? dm_ui_top(root, "BankExpansionLayout") : 0, vt = bk ? vu_find(bk, "TouchVault", 1) : 0; if (!vt) return 0;
+    uint8_t *b = vu_base(); uint64_t root = b ? *(uint64_t *)(b + DA(0x2f05458)) : 0, bk = root ? dm_ui_top(root, "BankExpansionLayout") : 0, vt = bk ? vu_find(bk, "TouchVault", 1) : 0; if (!vt) return 0;
     { uint64_t dl = vu_find(root, "DropdownListContents", 1); if (dl && *(uint8_t *)(dl + 0x50)) return 0; }   // 下拉选项开着：这一下归选项（压在格子上，宿主实测：点选项被当成点了底下那格） | Dropdown options open: this tap belongs to the options (they sit on top of the cells; measured on the host: tapping an option was treated as tapping the cell underneath)
     // 翻页条的点按区（比箭头图形大的两块命中框）：宿主自己收。要排在格子判定之前——后面的格子逻辑有 0.4 秒双击判定，连点翻页不能落进去；说明框开着先收
     // Tap areas of the page bar (two hit boxes larger than the arrow graphics): handled by the host itself. Must come before the cell check -- the cell logic further down has a 0.4-second double-tap check, and repeated page-turn taps must not fall into it; if a tooltip is open, close it first
@@ -276,13 +279,13 @@ int dm_vault_ui_tap(int x, int y) {
     return 1;
 }
 uint32_t dm_vault_ui_held(void) {   // 客户端玩家光标上那件的 id（物品栏 +0x40 = 光标上的物品，+8 = id；同 diag.c HUD 读数），没拿着 0 | id of the item on the client player's cursor (inventory structure +0x40 = item on the cursor, +8 = id; same as the diag.c HUD reading), 0 when nothing is held
-    uint8_t *b = vu_base(); uint64_t pl = b ? ((uint64_t (*)(uint32_t))(b + 0x45f9d0))(*(uint32_t *)(b + 0x2d20e4c)) : 0, inv = pl ? *(uint64_t *)(pl + 0x90) : 0, cur = inv ? *(uint64_t *)(inv + 0x40) : 0;
+    uint8_t *b = vu_base(); uint64_t pl = b ? ((uint64_t (*)(uint32_t))(b + DA(0x45f9d0)))(*(uint32_t *)(b + DA(0x2d20e4c))) : 0, inv = pl ? *(uint64_t *)(pl + 0x90) : 0, cur = inv ? *(uint64_t *)(inv + 0x40) : 0;
     return cur && *(uint32_t *)cur == 4 ? *(uint32_t *)(cur + 8) : 0;
 }
 // 交互层查询（游戏主线程）：这一点在编年史页上（第六页开着、页在屏上；暗底或底部那块盖板 TouchV_Cover）。下拉展开的选项（另一个面板 DropdownListContents）开着时不算，让它收点击
 // Interaction layer query (game main thread): this point is on the chronicle page (page six open, page on screen; the dark background or the bottom cover TouchV_Cover). It does not count while the expanded dropdown options (another panel, DropdownListContents) are open, so that they receive the tap
 int dm_vault_ui_over(int x, int y) {
-    uint8_t *b = vu_base(); uint64_t root = b ? *(uint64_t *)(b + 0x2f05458) : 0, bk = root ? dm_ui_top(root, "BankExpansionLayout") : 0, vt = bk ? vu_find(bk, "TouchVault", 1) : 0;
+    uint8_t *b = vu_base(); uint64_t root = b ? *(uint64_t *)(b + DA(0x2f05458)) : 0, bk = root ? dm_ui_top(root, "BankExpansionLayout") : 0, vt = bk ? vu_find(bk, "TouchVault", 1) : 0;
     if (!vt || *(int32_t *)(vt + 0x70) != 0) return 0;
     uint64_t dl = vu_find(root, "DropdownListContents", 1); if (dl && *(uint8_t *)(dl + 0x50)) return 0;
     return vu_hit(vu_find(vt, "TouchV_Back", 0), x, y) || vu_hit(vu_find(vt, "TouchV_Cover", 0), x, y);   // 原版翻页箭头压在盖板下面，这一页不用（翻页条是我们的控件，见 dm_vault_ui_pager_hit） | The original page arrows sit under the cover and are not used on this page (the page bar is our widget, see dm_vault_ui_pager_hit)
@@ -293,7 +296,7 @@ int dm_vault_ui_over(int x, int y) {
 // a tap on the tooltip = nothing happens; a tap elsewhere (another cell, our widgets, tabs, inventory, outside the panel) = close the tooltip, and this tap triggers nothing else (previously only a tap on an empty cell closed it). Returns 1 = swallowed
 int dm_vault_ui_tip_gate(int x, int y) {
     if (!g_tip_on) return 0;
-    uint8_t *b = vu_base(); uint64_t root = b ? *(uint64_t *)(b + 0x2f05458) : 0, bk = root ? dm_ui_top(root, "BankExpansionLayout") : 0, vt = bk ? vu_find(bk, "TouchVault", 1) : 0;
+    uint8_t *b = vu_base(); uint64_t root = b ? *(uint64_t *)(b + DA(0x2f05458)) : 0, bk = root ? dm_ui_top(root, "BankExpansionLayout") : 0, vt = bk ? vu_find(bk, "TouchVault", 1) : 0;
     if (!vt || *(int32_t *)(vt + 0x70) != 0) return 0;
     { uint64_t dl = vu_find(root, "DropdownListContents", 1); if (dl && *(uint8_t *)(dl + 0x50)) return 0; }
     int cell = -1; if (vu_cell_at(vt, x, y, &cell) >= 0 && cell + 1 == g_tip_on) return 0;
@@ -347,10 +350,10 @@ static void vu_drag_place(uint64_t vt, int x, int y) {
     vu_move(im, ux - (w > 0 ? w / 2 : 49), uy - (h > 0 ? h / 2 : 49));
 }
 int dm_vault_ui_drag(int phase, int x, int y) {
-    uint8_t *b = vu_base(); uint64_t root = b ? *(uint64_t *)(b + 0x2f05458) : 0, bk = root ? dm_ui_top(root, "BankExpansionLayout") : 0, vt = bk ? vu_find(bk, "TouchVault", 1) : 0; if (!vt) { g_dg.on = 0; return 0; }
-    float dm_ui_drag_lift_get(void); int vh = *(int32_t *)(b + 0x211da3c), lift = (int)(vh * dm_ui_drag_lift_get());   // 抬起量由前端报（同各自拖放落点） | The lift amount is reported by the front end (same as each of the other drag-and-drop drop points)
+    uint8_t *b = vu_base(); uint64_t root = b ? *(uint64_t *)(b + DA(0x2f05458)) : 0, bk = root ? dm_ui_top(root, "BankExpansionLayout") : 0, vt = bk ? vu_find(bk, "TouchVault", 1) : 0; if (!vt) { g_dg.on = 0; return 0; }
+    float dm_ui_drag_lift_get(void); int vh = *(int32_t *)(b + DA(0x211da3c)), lift = (int)(vh * dm_ui_drag_lift_get());   // 抬起量由前端报（同各自拖放落点） | The lift amount is reported by the front end (same as each of the other drag-and-drop drop points)
     if (phase == 0) { int cell; int row = vu_cell_at(vt, x, y, &cell); if (row < 0 || !dm_vault_has(vt_rows[row].kind, vt_rows[row].row)) return 0;
-        uint64_t bg = vu_find(vt, "TouchV_Back", 0); if (!bg) return 0; int a, c, x0, x1, y0, y1, vw = *(int32_t *)(b + 0x211da38);   // 面板单位 ↔ 视口像素：探暗底的四条边（暗底在布局里是 x 142–1542、y 136–1136） | Panel units ↔ viewport pixels: probe the four edges of the dark background (in the layout the dark background is x 142–1542, y 136–1136)
+        uint64_t bg = vu_find(vt, "TouchV_Back", 0); if (!bg) return 0; int a, c, x0, x1, y0, y1, vw = *(int32_t *)(b + DA(0x211da38));   // 面板单位 ↔ 视口像素：探暗底的四条边（暗底在布局里是 x 142–1542、y 136–1136） | Panel units ↔ viewport pixels: probe the four edges of the dark background (in the layout the dark background is x 142–1542, y 136–1136)
         for (a = 0, c = x; a < c;) { int mid = (a + c) / 2; if (vu_hit(bg, mid, y)) c = mid; else a = mid + 1; } x0 = a;
         for (a = x, c = vw - 1; a < c;) { int mid = (a + c + 1) / 2; if (vu_hit(bg, mid, y)) a = mid; else c = mid - 1; } x1 = a;
         for (a = 0, c = y; a < c;) { int mid = (a + c) / 2; if (vu_hit(bg, x, mid)) c = mid; else a = mid + 1; } y0 = a;
@@ -366,7 +369,7 @@ int dm_vault_ui_drag(int phase, int x, int y) {
     const vt_row *e = &vt_rows[g_dg.row]; int fx, fy, cols, rows, dm_ui_bag_point(int, int, int *, int *, int *, int *);
     if (dm_ui_bag_point(x, y - lift, &fx, &fy, &cols, &rows)) { void dm_vault_request_withdraw_at(int, int, int, int, int, int); dm_vault_request_withdraw_at(e->kind, e->row, fx, fy, cols, rows);
         LOG("编年史仓库：%s 拖到背包格 (%.2f, %.2f)（背包 %d×%d）→ 取出", e->key, fx / 100.0, fy / 100.0, cols, rows); }
-    else { ((void (*)(int, uint64_t, int, int, int))(b + 0x35f120))(3, 0, 0, 0, 0); LOG("编年史仓库：%s 没拖到背包格上 → 不取（原版错误音）", e->key); }
+    else { ((void (*)(int, uint64_t, int, int, int))(b + DA(0x35f120)))(3, 0, 0, 0, 0); LOG("编年史仓库：%s 没拖到背包格上 → 不取（原版错误音）", e->key); }
     return 1;
 }
 // 交互层（游戏主线程，按下那一刻的命中查询，dm_cursor.c）：这一点落在翻页条的哪个点按区上——-1 上一页 / +1 下一页 / 0 都不是。
@@ -374,7 +377,7 @@ int dm_vault_ui_drag(int phase, int x, int y) {
 // Interaction layer (game main thread, hit query at the moment of press, dm_cursor.c): which tap area of the page bar this point falls on -- -1 previous page / +1 next page / 0 neither.
 // The tap areas are two transparent hit boxes in the layout, TouchV_PgLHit / PgRHit (larger than the arrow graphics, ≥ 44 points square); returns 0 when the sixth page is not on screen
 int dm_vault_ui_pager_hit(int x, int y) {
-    uint8_t *b = vu_base(); uint64_t root = b ? *(uint64_t *)(b + 0x2f05458) : 0, bk = root ? dm_ui_top(root, "BankExpansionLayout") : 0, vt = bk ? vu_find(bk, "TouchVault", 1) : 0;
+    uint8_t *b = vu_base(); uint64_t root = b ? *(uint64_t *)(b + DA(0x2f05458)) : 0, bk = root ? dm_ui_top(root, "BankExpansionLayout") : 0, vt = bk ? vu_find(bk, "TouchVault", 1) : 0;
     if (!vt || *(int32_t *)(vt + 0x70) != 0) return 0;
     return vu_hit(vu_find(vt, "TouchV_PgLHit", 0), x, y) ? -1 : vu_hit(vu_find(vt, "TouchV_PgRHit", 0), x, y) ? 1 : 0;
 }
@@ -386,7 +389,7 @@ void dm_vault_on_uimsg(const char *cat, const char *act, const char *arg) {   //
     atomic_store(&g_dirty, 1);
 }
 void dm_vault_ui_pump(void) {
-    uint8_t *b = vu_base(); uint64_t root = b ? *(uint64_t *)(b + 0x2f05458) : 0, bk = root ? dm_ui_top(root, "BankExpansionLayout") : 0;
+    uint8_t *b = vu_base(); uint64_t root = b ? *(uint64_t *)(b + DA(0x2f05458)) : 0, bk = root ? dm_ui_top(root, "BankExpansionLayout") : 0;
     static int was; if (!bk || !*(uint8_t *)(bk + 0x50)) { was = 0; return; }
     uint64_t tabs = vu_find(bk, "BankTabs", 0), vt = vu_find(bk, "TouchVault", 1); if (!tabs || !vt) return;
     if (!vu_is(tabs, VT_TABBAR)) return;
@@ -404,7 +407,7 @@ void dm_vault_ui_pump(void) {
     { int dm_padmode_current(void); uint64_t dm_padmode_page_keys(uint64_t); void dm_ui_touch(int, float, float); unsigned long long dm_guest_frame(void);
       static unsigned long long up_at; static float ux, uy; unsigned long long fr = dm_guest_frame();
       if (up_at && fr >= up_at) { up_at = 0; dm_ui_touch(2, ux, uy); }
-      if (dm_padmode_current()) { int cx = *(int32_t *)(b + 0x2d128f8), cy = *(int32_t *)(b + 0x2d128fc), w = *(int32_t *)(b + 0x211da38), h = *(int32_t *)(b + 0x211da3c), over = w > 0 && h > 0 && dm_vault_ui_over(cx, cy);
+      if (dm_padmode_current()) { int cx = *(int32_t *)(b + DA(0x2d128f8)), cy = *(int32_t *)(b + DA(0x2d128fc)), w = *(int32_t *)(b + DA(0x211da38)), h = *(int32_t *)(b + DA(0x211da3c)), over = w > 0 && h > 0 && dm_vault_ui_over(cx, cy);
           // Y 在这一页一律接管：原版把第六页当魔盒页，按住 Y（移到另一侧）会把背包物品送进看不见的魔盒格（触屏双击同一个坑，dm_cursor.c ui_use_pump）。
           // 照原版这一键的两段式：短按（不到 Y_HOLD 帧就松开）还给原版——替玩家按一下，仍是原版的「丢弃」；按住满 Y_HOLD 帧 = 光标下的背包物品存进编年史仓库（同触屏双击）。
           // 原版提示条对背包物品显示「丢弃（按住移动到私人储藏箱）」，后半句由 dm_padmode_vault_hint 换成「存入」，与实际一致
@@ -442,7 +445,7 @@ void dm_vault_ui_pump(void) {
     { int dm_ui_vault_drop(void); static uint32_t held; static int wait;   // 拖进编年史页：手上那件放回原格（手空了）再隔几帧（等服务端也放好）请求存入 | Dragged into the chronicle page: put the item in hand back into its original cell (hand now empty), then a few frames later (waiting for the server to finish placing it too) request the store
       uint32_t h = dm_vault_ui_held(); if (held && !h && (uint32_t)dm_ui_vault_drop() == held) { wait = 8; g_drop_id = (int)held; } held = h;
       if (wait && !--wait) { void dm_vault_request_deposit(uint32_t); dm_vault_request_deposit((uint32_t)g_drop_id); LOG("编年史仓库：拖进来的物品 id %u → 存入", (unsigned)g_drop_id); } }
-    { int dm_vault_take_full_sound(void); if (dm_vault_take_full_sound()) ((void (*)(int, uint64_t, int, int, int))(b + 0x35f120))(3, 0, 0, 0, 0); }   // 取不出（背包满）/ 存不进：原版错误音（同物品栏放不下，dm_actions.c） | Cannot withdraw (inventory full) / cannot store: the original game's error sound (same as when the original inventory is full, dm_actions.c)
+    { int dm_vault_take_full_sound(void); if (dm_vault_take_full_sound()) ((void (*)(int, uint64_t, int, int, int))(b + DA(0x35f120)))(3, 0, 0, 0, 0); }   // 取不出（背包满）/ 存不进：原版错误音（同物品栏放不下，dm_actions.c） | Cannot withdraw (inventory full) / cannot store: the original game's error sound (same as when the original inventory is full, dm_actions.c)
     // 搜索框里的字：读输入框控件自己的正式文字串 +0x558 {指针, 长度}（原版「把键盘结果写进输入框」0xac2058 用通用串赋值 0x136e5c 写的就是它，控件构造时即初始化）。
     // 原先读的 +0x12a8 / +0x12b0 是键盘结果的待处理缓冲：系统键盘线程写、控件更新函数 0xac2944 在标志 +0x12d0 置位时持锁（+0x1288）取走交给 0xac2058，
     // 其余时候是没初始化 / 已释放的内存——值碰巧像指针且长度落在 1–63 就在下面的拷贝里崩（手柄新局切到第六页 10 遍崩 3 遍，memmove 源地址 0x100000007；
@@ -451,7 +454,7 @@ void dm_vault_ui_pump(void) {
     // The +0x12a8 / +0x12b0 read previously are the pending buffer of the keyboard result: written by the system keyboard thread, and taken under the lock (+0x1288) by the widget update function 0xac2944 when flag +0x12d0 is set, then handed to 0xac2058,
     // at all other times it is uninitialized / freed memory -- when the value happens to look like a pointer and the length falls in 1–63, the copy below crashes (switching to the sixth page in a new controller run crashed 3 times out of 10, memmove source address 0x100000007;
     // measured locally, those two fields read 0 / 0x800000000000000f and 0xffffffffffffffff / 255 when the widget was newly created). Also check that the widget really is of the input box class (vtable main+0x20b8718, measured to be the same in both the touch / controller layouts)
-    { uint64_t in = vu_find(vt, "TouchV_Search", 1); if (in && *(uint64_t *)in - (uint64_t)(uintptr_t)b != 0x20b8718) in = 0;
+    { uint64_t in = vu_find(vt, "TouchV_Search", 1); if (in && *(uint64_t *)in - (uint64_t)(uintptr_t)b != DA(0x20b8718)) in = 0;
       const char *q = in ? *(const char **)(in + 0x558) : NULL; uint64_t qn = in ? *(uint64_t *)(in + 0x560) : 0; char nq[sizeof g_query] = "";
       if (q && qn && qn < sizeof nq) { memcpy(nq, q, qn); nq[qn] = 0; } if (strcmp(nq, g_query)) { strlcpy(g_query, nq, sizeof g_query); g_page_q = 0; atomic_store(&g_dirty, 1); LOG("编年史仓库：搜索「%s」", g_query); } }
     static int gen = -1; int g = dm_vault_gen(); if (g != gen) { gen = g; atomic_store(&g_dirty, 1); }
@@ -473,7 +476,7 @@ void dm_vault_ui_pump(void) {
     int grid = g_sub == 0 || g_query[0]; vu_move(vu_find(vt, "TouchV_Uniq", 0), grid ? 156 : 99999, VU_UNIQ_Y); vu_move(vu_find(vt, "TouchV_Sets", 0), grid ? 99999 : 156, 296);
     if (dirty && g_tip_on) { vu_tip(b, vt, NULL); g_tip_on = 0; }   // 内容变了（翻页、切子页、搜索、存取）：说明框收起；每半秒的例行重画不收 | Contents changed (page flip, sub-page switch, search, store / withdraw): the tooltip is closed; the routine half-second redraw does not close it
     if (g_query[0]) vu_search(b, vt); else if (g_sub == 0) vu_uniques(b, vt); else vu_sets(b, vt);
-    { struct { const char *s; uint64_t n; } key = { "dmVaultPage", 11 };   /* 我们表里的页码串（中英与原版 SharedStashPage 同字；西语原版「Página %u/%u」放不进 280 宽的页码框，用「Pág.」） | Page-number string from our table (Chinese and English match the original SharedStashPage text; the original Spanish "Página %u/%u" doesn't fit the 280-wide page box, so use "Pág.") */ uint64_t fmt = ((uint64_t (*)(void *))(b + 0x7f5630))(&key); char pt[256]; memset(pt, 0, sizeof pt);   // 原版共享页页码的写法「第 n/m 页」（同 dm_cursor.c pages_text）： | The original game's way of writing the shared page number, 「第 n/m 页」(Page n/m) (same as dm_cursor.c pages_text):
-      ((void (*)(void *, uint64_t, int64_t, int64_t))(b + 0x399130))(pt, fmt, g_pg_cur, g_pg_tot); vu_text(b, vu_find(vt, "TouchV_Page", 0), pt);
+    { struct { const char *s; uint64_t n; } key = { "dmVaultPage", 11 };   /* 我们表里的页码串（中英与原版 SharedStashPage 同字；西语原版「Página %u/%u」放不进 280 宽的页码框，用「Pág.」） | Page-number string from our table (Chinese and English match the original SharedStashPage text; the original Spanish "Página %u/%u" doesn't fit the 280-wide page box, so use "Pág.") */ uint64_t fmt = ((uint64_t (*)(void *))(b + DA(0x7f5630)))(&key); char pt[256]; memset(pt, 0, sizeof pt);   // 原版共享页页码的写法「第 n/m 页」（同 dm_cursor.c pages_text）： | The original game's way of writing the shared page number, 「第 n/m 页」(Page n/m) (same as dm_cursor.c pages_text):
+      ((void (*)(void *, uint64_t, int64_t, int64_t))(b + DA(0x399130)))(pt, fmt, g_pg_cur, g_pg_tot); vu_text(b, vu_find(vt, "TouchV_Page", 0), pt);
       vu_frame(vu_find(vt, "TouchV_PgL", 0), g_pg_cur > 1 ? 0 : 3); vu_frame(vu_find(vt, "TouchV_PgR", 0), g_pg_cur < g_pg_tot ? 0 : 3); }   // 到头的那一侧箭头换成原版「不可用」那一帧   // 部位名已在下拉里，原先「鞋子与腰带 1 / 2」超出页码框被截成「鞋子与腰…」 | The arrow on the side that has reached the end switches to the original "disabled" frame   // the body location name is already in the dropdown; previously 「鞋子与腰带 1 / 2」(Boots & Belts 1 / 2) overflowed the page number box and was truncated to 「鞋子与腰…」(Boots and Be...)
 }

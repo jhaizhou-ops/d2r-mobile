@@ -33,6 +33,7 @@
 // The read-only data segment is writable by the host (loader.c only seals the code region and the patch region); the original value of each string is
 // verified one by one, and nothing is written on a mismatch (wrong game version).
 #include "hle.h"
+#include "dm_port.h"
 #include "dm_hud.h"
 #include "dm_cursor.h"
 #include "dm_input.h"
@@ -90,15 +91,15 @@ int dm_padmode_kbd(void) { return g_glyph == DM_GLYPH_KBD; }
 static int glyph_swap_ok(uint8_t *b) {
     int dm_ingame_now(void), dm_ui_panel_state(void), dm_ui_fe_drag_ok(void);
     if (!dm_ingame_now()) return dm_ui_fe_drag_ok();
-    return !(*(volatile uint8_t *)(b + 0x2d5ff51) | *(volatile uint8_t *)(b + 0x2d5ff67)) && !dm_ui_panel_state();
+    return !(*(volatile uint8_t *)(b + DA(0x2d5ff51)) | *(volatile uint8_t *)(b + DA(0x2d5ff67))) && !dm_ui_panel_state();
 }
 static int pfx_write(uint8_t *b, int pad) {
-    for (unsigned i = 0; i < sizeof k_pfx / sizeof *k_pfx; i++) { const char *p = (const char *)(b + k_pfx[i].off);
+    for (unsigned i = 0; i < sizeof k_pfx / sizeof *k_pfx; i++) { const char *p = (const char *)(b + DA(k_pfx[i].off));
         if (k_pfx[i].off == GLYPH_OFF) { int g = 1; while (g < DM_GLYPH_N && strcmp(p, k_glyph[g])) g++; if (g < DM_GLYPH_N) continue; }   // 正指着某套换过的键帽
         if (strcmp(p, k_pfx[i].pad) && strcmp(p, k_pfx[i].touch)) { LOG("【红】手柄 / 触屏布局：main+%#x 不是预期的「%s」（是「%.32s」），不改", k_pfx[i].off, k_pfx[i].pad, p); return 0; } }
-    for (unsigned i = 0; i < sizeof k_pfx / sizeof *k_pfx; i++) memcpy(b + k_pfx[i].off, pad ? k_pfx[i].pad : k_pfx[i].touch, strlen(k_pfx[i].pad));
+    for (unsigned i = 0; i < sizeof k_pfx / sizeof *k_pfx; i++) memcpy(b + DA(k_pfx[i].off), pad ? k_pfx[i].pad : k_pfx[i].touch, strlen(k_pfx[i].pad));
     _Static_assert(sizeof "Ztouch_controller_buttons_ui/%sK%s" == sizeof "Controller/ControllerButtons/%s/%s", "换的键帽路径要与原版路径等长");
-    if (pad && g_glyph_next) memcpy(b + GLYPH_OFF, k_glyph[g_glyph_next], strlen(k_glyph[g_glyph_next]));
+    if (pad && g_glyph_next) memcpy(b + DA(GLYPH_OFF), k_glyph[g_glyph_next], strlen(k_glyph[g_glyph_next]));
     return 1;
 }
 enum { NSTR = 192 };   // 中 / 英 / esES / esMX / ruRU / koKR / ptBR 各一套（去重后 162 条）
@@ -116,13 +117,13 @@ static void str_load(void) {   // 开机读旁路表 | Read the sidecar table at
 }
 static uint64_t str_node(uint64_t map, const char *key, size_t n) {   // 串表里键为 key 的节点（同 dm_bossrush.c loc_has） | The node in the string table whose key is key (same as loc_has in dm_bossrush.c)
     uint64_t cnt = rd8(map), bk = rd8(map + 8); if (!cnt || !bk || (cnt & (cnt - 1))) return 0;
-    uint64_t h[4] = {0}; ((void (*)(uint64_t *, const char *, uint64_t, int))(g_b + 0x1b6e1e0))(h, key, n, 0);   // 出参 16 字节 | Output parameter is 16 bytes
+    uint64_t h[4] = {0}; ((void (*)(uint64_t *, const char *, uint64_t, int))(g_b + DA(0x1b6e1e0)))(h, key, n, 0);   // 出参 16 字节 | Output parameter is 16 bytes
     for (uint64_t nd = rd8(bk + 8 * (h[0] & (cnt - 1))); nd; nd = rd8(nd)) if (rd8(nd + 0x10) == n && !memcmp((const void *)(uintptr_t)rd8(nd + 8), key, n)) return nd;
     return 0;
 }
 static void str_apply(int pad) {   // 游戏主线程：串表里这些键的串按模式指向原文 / 触摸说法 | Game main thread: point the strings of these keys in the string table at the original text / touch wording according to the mode
     static int warned; int nset = 0, nbad = 0;
-    for (int i = 0; i < g_nstr; i++) { uint64_t nd = str_node((uint64_t)(uintptr_t)(g_b + 0x2d71030), g_str[i].key, g_str[i].klen); if (!nd) { nbad++; continue; }
+    for (int i = 0; i < g_nstr; i++) { uint64_t nd = str_node((uint64_t)(uintptr_t)(g_b + DA(0x2d71030)), g_str[i].key, g_str[i].klen); if (!nd) { nbad++; continue; }
         uint64_t *v = (uint64_t *)(uintptr_t)(nd + 0x20);
         if (nd != g_str[i].node) {   // 新节点（开机首次 / 切语言后串表重装）：认原文 | New node (first time after boot / string table reloaded after a language switch): identify the original text
             uint64_t ov = v[0], ol = v[1]; if (ov == (uint64_t)(uintptr_t)g_str[i].val) continue;   // 不会发生：新节点不会指着我们的串 | Cannot happen: a new node never points at our string
@@ -261,7 +262,7 @@ static void hint_pump(void) {
         // is the address of this buffer), so compare on every fetch and rewrite the buffer only when the language has changed
         { const char *w = dm_str(g_b, g_hint[h].ours_key); if (w && strcmp(ours, w)) { if (*nodep && ((uint64_t *)(uintptr_t)(*nodep + 0x20))[0] == (uint64_t)(uintptr_t)ours) ((uint64_t *)(uintptr_t)(*nodep + 0x20))[1] = strlen(w); strlcpy(ours, w, sizeof g_hint[h].ours); } }
         int on = g_cur && atomic_load(&g_hint[h].on) > 0; if (atomic_load(&g_hint[h].on) > 0) atomic_fetch_sub(&g_hint[h].on, 1);
-        uint64_t nd = str_node((uint64_t)(uintptr_t)(g_b + 0x2d71030), g_hint[h].key, strlen(g_hint[h].key)); if (!nd) continue;
+        uint64_t nd = str_node((uint64_t)(uintptr_t)(g_b + DA(0x2d71030)), g_hint[h].key, strlen(g_hint[h].key)); if (!nd) continue;
         uint64_t *v = (uint64_t *)(uintptr_t)(nd + 0x20);
         if (nd != *nodep) { if (v[0] == (uint64_t)(uintptr_t)ours) continue; *nodep = nd; g_hint[h].orig = v[0]; g_hint[h].olen = v[1]; }   // 新节点（开机首次 / 切语言后串表重装）：记原文 | New node (first time after boot / string table reloaded after a language switch): record the original text
         uint64_t want = on ? (uint64_t)(uintptr_t)ours : g_hint[h].orig, wl = on ? strlen(ours) : g_hint[h].olen;
@@ -325,10 +326,10 @@ static struct {
 static void legend_bind(uint8_t *b) {
     if (g_lg_api.base == b) return;
     g_lg_api.base = b;
-    g_lg_api.make = (void (*)(void *, int, int, void *))(b + 0xaa9358);
-    g_lg_api.add = (void (*)(uint64_t, void *))(b + 0xaa9ef4);
-    g_lg_api.remove = (void (*)(uint64_t, int))(b + 0xaaa610);
-    g_lg_api.append = (void (*)(uint64_t, uint64_t))(b + 0xaaa1f8);
+    g_lg_api.make = (void (*)(void *, int, int, void *))(b + DA(0xaa9358));
+    g_lg_api.add = (void (*)(uint64_t, void *))(b + DA(0xaa9ef4));
+    g_lg_api.remove = (void (*)(uint64_t, int))(b + DA(0xaaa610));
+    g_lg_api.append = (void (*)(uint64_t, uint64_t))(b + DA(0xaaa1f8));
 }
 void dm_padmode_legend(int act, const char *text) {   // 游戏主线程，页在屏上时每帧调 | Game main thread; called every frame while the page is on screen
     uint64_t f = dm_guest_frame(); if (f != g_lg_frame) { g_lg_frame = f; g_lg_n = 0; }
@@ -344,7 +345,7 @@ static struct { const char *legend; int act; } g_lh[4]; static int g_lh_n; stati
 void dm_padmode_legend_hide(const char *legend, int act) { uint64_t f = dm_guest_frame(); if (f != g_lh_frame) { g_lh_frame = f; g_lh_n = 0; } if (g_lh_n < 4) { g_lh[g_lh_n].legend = legend; g_lh[g_lh_n].act = act; g_lh_n++; } }
 static uint64_t legend_obj(uint8_t *b, int *visible) {
     *visible = 0; if (!b) return 0;
-    uint64_t root = rd8((uint64_t)(uintptr_t)(b + 0x2f05458)), ch = root ? rd8(root + 0x58) : 0, n = root ? rd8(root + 0x60) : 0;
+    uint64_t root = rd8((uint64_t)(uintptr_t)(b + DA(0x2f05458))), ch = root ? rd8(root + 0x58) : 0, n = root ? rd8(root + 0x60) : 0;
     for (uint64_t i = 0; ch && i < n && i < 256; i++) { uint64_t w = rd8(ch + 8 * i); const char *nm = w ? (const char *)(uintptr_t)rd8(w + 8) : NULL;
         if (nm && !strcmp(nm, "ControllerOverlay")) { *visible = *(uint8_t *)(uintptr_t)(w + 0x50) != 0; return rd8(w + 0x440); } }
     return 0;
@@ -369,7 +370,7 @@ static int legend_ours(uint64_t e, const char *text) { size_t n = strlen(text); 
 // Returns the gamepad key to press (DM_BTN_*, 0 = the click is not on an entry of the hint bar). Call only from the game main thread
 static uint64_t legend_at(uint8_t *b, uint64_t w, uint64_t xy, int dep) {
     if (!w || dep > 8 || !*(uint8_t *)(uintptr_t)(w + 0x50) || !*(uint8_t *)(uintptr_t)(w + 0x51)) return 0;
-    uint64_t vt = rd8(w) - (uint64_t)(uintptr_t)b; if (vt == 0x20b7960 || vt == 0x20b7a30) return   /* 局内底部那条（会滚的）/ 前端各页自己的那条，条目数组同一个位置 | the in-game bottom bar (the scrolling one) / each front-end page's own bar: the entry array is at the same position */ rd8(w + 0x90) && (((int (*)(uint64_t, uint64_t))rd8(rd8(w) + 0x48))(w, xy) & 1) ? w : 0;
+    uint64_t vt = rd8(w) - (uint64_t)(uintptr_t)b; if (vt == DA(0x20b7960) || vt == DA(0x20b7a30)) return   /* 局内底部那条（会滚的）/ 前端各页自己的那条，条目数组同一个位置 | the in-game bottom bar (the scrolling one) / each front-end page's own bar: the entry array is at the same position */ rd8(w + 0x90) && (((int (*)(uint64_t, uint64_t))rd8(rd8(w) + 0x48))(w, xy) & 1) ? w : 0;
     uint64_t ch = rd8(w + 0x58), n = rd8(w + 0x60); for (uint64_t i = n < 256 ? n : 0; ch && i-- > 0; ) { uint64_t r = legend_at(b, rd8(ch + 8 * i), xy, dep + 1); if (r) return r; }
     return 0;
 }
@@ -377,20 +378,20 @@ static uint64_t legend_at(uint8_t *b, uint64_t w, uint64_t xy, int dep) {
 // Whether the topmost visible key-hint bar on screen contains a given key cap (e.g. + = 0xe005). Return on a Mac keyboard uses this to decide between + and confirm (touch_mac.c). Call only from the game main thread
 static uint64_t legend_top(uint8_t *b, uint64_t w, int dep) {
     if (!w || dep > 8 || !*(uint8_t *)(uintptr_t)(w + 0x50) || !*(uint8_t *)(uintptr_t)(w + 0x51)) return 0;
-    uint64_t vt = rd8(w) - (uint64_t)(uintptr_t)b; if (vt == 0x20b7960 || vt == 0x20b7a30) return rd8(w + 0x88) && rd8(w + 0x90) && rd8(w + 0x90) <= 12 ? w : 0;
+    uint64_t vt = rd8(w) - (uint64_t)(uintptr_t)b; if (vt == DA(0x20b7960) || vt == DA(0x20b7a30)) return rd8(w + 0x88) && rd8(w + 0x90) && rd8(w + 0x90) <= 12 ? w : 0;
     uint64_t ch = rd8(w + 0x58), n = rd8(w + 0x60); for (uint64_t i = n < 256 ? n : 0; ch && i-- > 0; ) { uint64_t r = legend_top(b, rd8(ch + 8 * i), dep + 1); if (r) return r; }
     return 0;
 }
 int dm_padmode_legend_has(uint32_t glyph) {
     extern module_t g_mod[]; extern int g_nmod; uint8_t *b = NULL; for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) b = (uint8_t *)g_mod[i].base;
-    uint64_t root = b ? rd8((uint64_t)(uintptr_t)(b + 0x2f05458)) : 0, lg = root ? legend_top(b, root, 0) : 0; if (!lg) return 0;
+    uint64_t root = b ? rd8((uint64_t)(uintptr_t)(b + DA(0x2f05458))) : 0, lg = root ? legend_top(b, root, 0) : 0; if (!lg) return 0;
     { const char *nm = (const char *)(uintptr_t)rd8(lg + 8); if (glyph == 0xe005 && nm && !strcmp(nm, "MainMenuLegend")) return 0; }   // 主菜单例外：它的提示条有「＋ 新角色」，但回车在主菜单要当确认（进入游戏）；新角色用 = 键或鼠标点那一条 | main menu exception: its hint bar has "+ New Character", but Return on the main menu must act as confirm (enter the game); a new character uses the = key or a mouse click on that entry
     uint64_t arr = rd8(lg + 0x88), n = rd8(lg + 0x90); for (uint64_t i = 0; i < n; i++) if (*(int32_t *)(uintptr_t)(arr + 0x40 * i + 8) == 1 && *(uint32_t *)(uintptr_t)(arr + 0x40 * i) == glyph) return 1;
     return 0;
 }
 uint64_t dm_padmode_legend_click(float nx, float ny) {
     extern module_t g_mod[]; extern int g_nmod; uint8_t *b = NULL; for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) b = (uint8_t *)g_mod[i].base;
-    if (!b || !g_cur) return 0; int W = *(int32_t *)(b + 0x211da38), H = *(int32_t *)(b + 0x211da3c); uint64_t root = rd8((uint64_t)(uintptr_t)(b + 0x2f05458)); if (!root || W <= 0 || H <= 0) return 0;
+    if (!b || !g_cur) return 0; int W = *(int32_t *)(b + DA(0x211da38)), H = *(int32_t *)(b + DA(0x211da3c)); uint64_t root = rd8((uint64_t)(uintptr_t)(b + DA(0x2f05458))); if (!root || W <= 0 || H <= 0) return 0;
     int x = (int)(nx * W), y = (int)(ny * H); uint64_t lg = legend_at(b, root, (uint64_t)(uint32_t)x | ((uint64_t)(uint32_t)y << 32), 0); if (!lg) return 0;
     uint64_t arr = rd8(lg + 0x88), n = rd8(lg + 0x90); if (!arr || n > 12) return 0;
     float em = H * 0.0281f, gap = 0.67f * em, wd[12], tot = 0;
@@ -402,7 +403,7 @@ uint64_t dm_padmode_legend_click(float nx, float ny) {
     uint64_t e = arr + 0x40 * (uint64_t)hit; uint32_t gl = *(uint32_t *)(uintptr_t)e; uint64_t btn = 0;
     static const struct { int act; uint64_t btn; } km[] = { { 0, DM_BTN_A }, { 1, DM_BTN_Y }, { 2, DM_BTN_X }, { 4, DM_BTN_RS }, { 7, DM_BTN_ZL }, { 8, DM_BTN_ZR }, { 10, DM_BTN_MINUS }, { 11, DM_BTN_LEFT }, { 14, DM_BTN_RIGHT }, { 12, DM_BTN_UP }, { 13, DM_BTN_DOWN }, { 19, DM_BTN_L }, { 20, DM_BTN_R }, { 23, DM_BTN_B } };
     if (*(int32_t *)(uintptr_t)(e + 8) == 1) for (unsigned k = 0; k < sizeof km / sizeof *km && !btn; k++) {   // 键帽 → 键：照 legend_find 的比法，拿动作号建一个空字条目取它的键帽来比 | key cap -> key: the same comparison as legend_find, build an entry with empty text from the action number and take its key cap to compare
-        uint64_t ent[8] = { 0 }; struct { const char *p; uint64_t n; } sv = { "", 0 }; ((void (*)(void *, int, int, void *))(b + 0xaa9358))(ent, km[k].act, 0, &sv); legend_free(b, ent);
+        uint64_t ent[8] = { 0 }; struct { const char *p; uint64_t n; } sv = { "", 0 }; ((void (*)(void *, int, int, void *))(b + DA(0xaa9358)))(ent, km[k].act, 0, &sv); legend_free(b, ent);
         if ((int32_t)ent[1] == 1 && (uint32_t)ent[0] == gl) btn = km[k].btn; }
     if (!btn && gl == 0xe008) btn = DM_BTN_LS;   // 按左摇杆（物品栏「打开魔盒」）同样没有动作号可比（实测 e008） | pressing the left stick (inventory "Open Cube") likewise has no action number to compare with (measured e008)
     if (!btn && gl == 0xe005) btn = DM_BTN_PLUS;   // ＋ 键没有对应的动作号可比（主菜单「＋ 新角色」）：直接认它的键帽码（实测 e005） | the + key has no action number to compare with (main menu "+ New Character"): recognise its key-cap code directly (measured e005)
@@ -417,8 +418,8 @@ uint64_t dm_padmode_legend_click(float nx, float ny) {
 //   Life orb, mana orb, experience bar, stamina bar: no corresponding key, so the click is swallowed (it must not fall through to the world and issue an order). Returns 0 = not on the HUD, 1 = press *btn, 2 = swallowed without action. Call only from the game main thread
 int dm_padmode_hud_click(float nx, float ny, uint64_t *btn) {
     extern module_t g_mod[]; extern int g_nmod; uint8_t *b = NULL; for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) b = (uint8_t *)g_mod[i].base;
-    if (!b || !g_cur) return 0; int W = *(int32_t *)(b + 0x211da38), H = *(int32_t *)(b + 0x211da3c); uint64_t root = rd8((uint64_t)(uintptr_t)(b + 0x2f05458)); if (!root || W <= 0 || H <= 0) return 0;
-    if (*(volatile uint8_t *)(b + 0x2d5ff51) | *(volatile uint8_t *)(b + 0x2d5ff67)) return 0;   // 游戏停着（暂停菜单、大秘境选层页这类借壳的面板开着——手势层的面板名单认不到后者）：HUD 不认，免得点技能格变成在那一页上按 A | the game is stopped (pause menu, or a panel borrowing another shell such as the Greater Rift level-selection page is open - the gesture layer's panel list does not recognise the latter): the HUD is not recognised, so a click on a skill slot does not turn into pressing A on that page
+    if (!b || !g_cur) return 0; int W = *(int32_t *)(b + DA(0x211da38)), H = *(int32_t *)(b + DA(0x211da3c)); uint64_t root = rd8((uint64_t)(uintptr_t)(b + DA(0x2f05458))); if (!root || W <= 0 || H <= 0) return 0;
+    if (*(volatile uint8_t *)(b + DA(0x2d5ff51)) | *(volatile uint8_t *)(b + DA(0x2d5ff67))) return 0;   // 游戏停着（暂停菜单、大秘境选层页这类借壳的面板开着——手势层的面板名单认不到后者）：HUD 不认，免得点技能格变成在那一页上按 A | the game is stopped (pause menu, or a panel borrowing another shell such as the Greater Rift level-selection page is open - the gesture layer's panel list does not recognise the latter): the HUD is not recognised, so a click on a skill slot does not turn into pressing A on that page
     uint64_t hud = pm_find(root, "HUDPanel", 5); if (!hud || !*(uint8_t *)(uintptr_t)(hud + 0x50) || !*(uint8_t *)(uintptr_t)(hud + 0x51)) return 0;   // pm_find 的第三个参数是起始深度：只看根的直接子面板 | the third argument of pm_find is the starting depth: look only at the direct child panels of the root
     uint64_t xy = (uint64_t)(uint32_t)(nx * W) | ((uint64_t)(uint32_t)(ny * H) << 32), ch = rd8(hud + 0x58), n = rd8(hud + 0x60);
     static const struct { const char *nm; uint64_t btn; } km[] = { { "SkillButton1", DM_BTN_A }, { "SkillButton2", DM_BTN_B }, { "SkillButton3", DM_BTN_Y }, { "SkillButton4", DM_BTN_X }, { "SkillButton5", DM_BTN_R }, { "SkillButton6", DM_BTN_ZR },
@@ -483,7 +484,7 @@ static void legend_pump(uint8_t *b, uint64_t frame) {   // 游戏主线程每帧
       static long off = -1; if (off < 0) { const char *e = getenv("DM_TEST_LEGEND_OFF"); off = e ? atol(e) : 0; }
       if (!off || frame < (uint64_t)off) for (int i = 0; i < n; i++) dm_padmode_legend(tv[i].a, tv[i].t); }
     legend_bind(b);
-    if (g_cur && frame - g_lh_frame <= 2) for (int i = 0; i < g_lh_n; i++) { uint64_t w = pm_find(rd8((uint64_t)(uintptr_t)(b + 0x2f05458)), g_lh[i].legend, 0);
+    if (g_cur && frame - g_lh_frame <= 2) for (int i = 0; i < g_lh_n; i++) { uint64_t w = pm_find(rd8((uint64_t)(uintptr_t)(b + DA(0x2f05458))), g_lh[i].legend, 0);
         if (w && legend_find(b, w, g_lh[i].act)) { g_lg_api.remove(w, g_lh[i].act); static int lgd; if (lgd++ < 8) LOG("手柄提示条：%s 上原版的动作 %d 那一条拿掉（这一页把这个键收掉了）", g_lh[i].legend, g_lh[i].act); } }
     int visible; uint64_t lg = legend_obj(b, &visible);
     if (lg != dm_wref_get(&g_lg_widget)) { g_lg_on_n = 0; dm_wref_set(&g_lg_widget, lg); }
@@ -508,11 +509,11 @@ static void legend_pump(uint8_t *b, uint64_t frame) {   // 游戏主线程每帧
 }
 static void diff_text(uint8_t *b, uint64_t frame) {   // 游戏主线程：菜单开着时每 6 帧核一次这行的字（只写我们自己的 TouchPadDiffTxt，文字控件虚表 main+0x20ba4c8，同 dm_pouch.c w_text） | Game main thread: while the menu is open, check this row's text every 6 frames (only writes our own TouchPadDiffTxt; text widget vtable main+0x20ba4c8, same as w_text in dm_pouch.c)
     if (!g_cur || !atomic_load(&g_pause_open) || frame % 6) return;
-    uint64_t w = pm_find(rd8((uint64_t)(uintptr_t)(b + 0x2f05458)), "TouchPadDiffTxt", 0); if (!w || rd8(w) - (uint64_t)(uintptr_t)b != 0x20ba4c8) return;
+    uint64_t w = pm_find(rd8((uint64_t)(uintptr_t)(b + DA(0x2f05458))), "TouchPadDiffTxt", 0); if (!w || rd8(w) - (uint64_t)(uintptr_t)b != DA(0x20ba4c8)) return;
     dm_hud_info h; dm_hud_get(&h); int n = atomic_load(&g_diff_pend); if (!n) n = h.players; if (!n) return;
     char t[64]; snprintf(t, sizeof t, dm_str(b, "dmPadDiffLine"), n); size_t L = strlen(t);
     if (rd8(w + 0x90) == L && !memcmp((const void *)(uintptr_t)rd8(w + 0x88), t, L)) return;
-    ((void (*)(uint64_t, const char *, uint64_t))(b + 0x136e5c))(w + 0x88, t, L); ((void (*)(uint64_t))(b + 0xadc434))(w);
+    ((void (*)(uint64_t, const char *, uint64_t))(b + DA(0x136e5c)))(w + 0x88, t, L); ((void (*)(uint64_t))(b + DA(0xadc434)))(w);
 }
 // 测试（触点脚本 padcur 步，没有实体手柄时造现场用）：把原版手柄光标直接放到视口归一化坐标处并让游戏当场重算悬停（dm_ui_hover_now）。
 // 只是摆光标——摇杆推光标有加速、跟帧率走，按时长推落不准格子；之后的 A / Y 仍走手柄键那条路
@@ -525,7 +526,7 @@ void dm_padmode_test_cursor(float nx, float ny) { nx = nx < 0 ? 0 : nx > 1 ? 1 :
 void dm_padmode_step(uint8_t *b, uint64_t frame) {   // 游戏主线程每帧（dm_world.c） | every frame on the game main thread (dm_world.c)
     { static long at = -1; if (at < 0) { const char *e = getenv("DM_TEST_PADMODE_LANG_RESET"); at = e ? atol(e) : 0; }   // 测试开关 DM_TEST_PADMODE_LANG_RESET=<帧>：到帧当作串表要重装调一次复位（真切语言要走选项页；这里验「写回原文 → 重新认 → 重新换」） | Test switch DM_TEST_PADMODE_LANG_RESET=<frame>: at that frame call the reset once as if the string table were about to be reloaded (a real language switch has to go through the options page; this verifies "write back the original text -> recognize again -> swap again")
       if (at > 0 && frame >= (uint64_t)at) { at = 0; dm_padmode_lang_reset(); } }
-    { uint64_t tc = atomic_exchange(&g_test_cur, 0); if (tc >> 63) { int dm_ui_hover_now(int, int); int W = *(int32_t *)(b + 0x211da38), H = *(int32_t *)(b + 0x211da3c), x = (int)(((tc >> 16) & 0xffff) / 65535.0 * W), y = (int)((tc & 0xffff) / 65535.0 * H);
+    { uint64_t tc = atomic_exchange(&g_test_cur, 0); if (tc >> 63) { int dm_ui_hover_now(int, int); int W = *(int32_t *)(b + DA(0x211da38)), H = *(int32_t *)(b + DA(0x211da3c)), x = (int)(((tc >> 16) & 0xffff) / 65535.0 * W), y = (int)((tc & 0xffff) / 65535.0 * H);
         int ok = dm_ui_hover_now(x, y); LOG("测试 padcur：手柄光标放到 (%d,%d) → %d", x, y, ok); } }
     diff_text(b, frame);
     legend_pump(b, frame);
@@ -538,13 +539,13 @@ void dm_padmode_step(uint8_t *b, uint64_t frame) {   // 游戏主线程每帧（
       if (n < 0) { n = 0; const char *e = getenv("DM_TEST_PADMODE"); for (const char *q = e; q && *q && n < 8; ) { unsigned long long f; int m; if (sscanf(q, "%llu:%d", &f, &m) != 2) break; ev[n].f = f; ev[n].m = m; n++; q = strchr(q, ','); if (q) q++; } }
       if (k < n && frame >= ev[k].f) { dm_padmode_request(ev[k].m); chk = frame + BOUNCE_FRAMES + 5; k++; }
       if (g_have && chk && frame >= chk && (n || getenv("DM_TEST_PADMODE_READ"))) { chk = 0; char o[512]; size_t L = 0; o[0] = 0;
-          for (int i = 0; i < g_nstr && i < 3; i++) { struct { const char *s; uint64_t n; } q = { g_str[i].key, g_str[i].klen }; const char *r = ((const char *(*)(void *))(b + 0x7f5630))(&q);
+          for (int i = 0; i < g_nstr && i < 3; i++) { struct { const char *s; uint64_t n; } q = { g_str[i].key, g_str[i].klen }; const char *r = ((const char *(*)(void *))(b + DA(0x7f5630)))(&q);
               L += (size_t)snprintf(o + L, L < sizeof o ? sizeof o - L : 0, "%s%s=「%s」", i ? "、" : "", g_str[i].key, r ? r : "(空)"); }
           LOG("DM_TEST_PADMODE：帧 %llu 模式 %s，原版取串 %s", (unsigned long long)frame, g_cur ? "手柄" : "触屏", o); } }
 #if TARGET_OS_OSX
     // 建角模式页「极乐世界」那行左边写死的手柄键帽（布局 touch_layout.py 的 TouchBlissKey，原位 x −1665）：Mac 的覆盖层同位带了一个键盘键帽 TouchBlissKeyK，按当前键帽对调
     // The hard-coded gamepad key cap to the left of the "Elysium" row on the character-creation mode page (TouchBlissKey in the layout touch_layout.py, original position x -1665): the Mac overlay carries a keyboard key cap TouchBlissKeyK at the same position, and the two are swapped according to the current key caps
-    if (g_glyph_have[DM_GLYPH_KBD] && frame % 10 == 0) { int kb = g_glyph == DM_GLYPH_KBD; uint64_t root = rd8((uint64_t)(uintptr_t)(b + 0x2f05458)), a = root ? pm_find(root, "TouchBlissKey", 0) : 0, k = a ? pm_find(root, "TouchBlissKeyK", 0) : 0;
+    if (g_glyph_have[DM_GLYPH_KBD] && frame % 10 == 0) { int kb = g_glyph == DM_GLYPH_KBD; uint64_t root = rd8((uint64_t)(uintptr_t)(b + DA(0x2f05458))), a = root ? pm_find(root, "TouchBlissKey", 0) : 0, k = a ? pm_find(root, "TouchBlissKeyK", 0) : 0;
         for (int i = 0; i < 2 && a && k; i++) { uint64_t w = i ? k : a; int32_t *r = (int32_t *)(uintptr_t)(w + 0x70), x = (i ? kb : !kb) ? -1665 : 99999; if (r[0] != x) { r[0] = x; ((void (*)(uint64_t))rd8(rd8(w) + 0x10))(w); } } }
 #endif
     // 测试开关 DM_TEST_GLYPH=<帧>:<样式>[,…]：到帧当作「这一种输入来了」请求键帽样式（0 Switch 手柄 / 1 键盘 / 2 Xbox 手柄 / 3 PlayStation 手柄；无人值守的局没有实体手柄与键盘）
@@ -553,7 +554,7 @@ void dm_padmode_step(uint8_t *b, uint64_t frame) {   // 游戏主线程每帧（
       if (k < n && frame >= ev[k].f) { LOG("DM_TEST_GLYPH：帧 %llu 请求键帽样式 %d", (unsigned long long)frame, ev[k].m); dm_padmode_request_glyph(ev[k].m); k++; } }
     if (g_have && frame % 30 == 0) str_apply(g_cur);   // 串表开机后才装、切语言会重装：定期核 | The string table is loaded only after boot and reloaded on a language switch: check periodically
     if (!g_have) return;
-    { uint32_t dm_oe_ui_opmode_reads(void); static uint64_t fp0; static uint32_t nfp; uint64_t root = rd8((uint64_t)(uintptr_t)(b + 0x2f05458)), ch = root ? rd8(root + 0x58) : 0, n = root ? rd8(root + 0x60) : 0, fp = n * 0x9e3779b97f4a7c15ull;
+    { uint32_t dm_oe_ui_opmode_reads(void); static uint64_t fp0; static uint32_t nfp; uint64_t root = rd8((uint64_t)(uintptr_t)(b + DA(0x2f05458))), ch = root ? rd8(root + 0x58) : 0, n = root ? rd8(root + 0x60) : 0, fp = n * 0x9e3779b97f4a7c15ull;
       for (uint64_t i = 0; ch && i < n && i < 256; i++) fp = (fp << 7 | fp >> 57) ^ rd8(ch + 8 * i);
       if (fp != fp0) { fp0 = fp; nfp++; } g_sig = dm_oe_ui_opmode_reads() + nfp; }
     int w = atomic_load(&g_want), wx, cx;
@@ -581,8 +582,8 @@ void dm_padmode_step(uint8_t *b, uint64_t frame) {   // 游戏主线程每帧（
     if (g_cur) {   // 切到手柄版时记一行六个技能格各绑的技能号（第二组 = 按着 ZL）：面 → 格表 main+0x2d13cbc（6 × {逻辑键, 普通格, 替代格}）、格 → 技能表 main+0x2d5f0c0（每格 28 字节，武器第二组在 +16 格），读法同 dm_freetp.c | On switching to the controller layout, log one line with the skill number bound to each of the six skill slots (second set = ZL held): face button -> slot table main+0x2d13cbc (6 x {logical key, normal slot, alternate slot}), slot -> skill table main+0x2d5f0c0 (28 bytes per slot, the second weapon set is at +16 slots), read the same way as dm_freetp.c
         int dm_swapskill_wset(void); int bank = dm_swapskill_wset() ? 16 : 0; char o[240]; size_t L = 0; o[0] = 0;
         static const struct { uint32_t lg; const char *nm; } face[6] = { { 0x2000, "A" }, { 0x1000, "B" }, { 0x8000, "X" }, { 0x4000, "Y" }, { 0x200, "R" }, { 0x800, "ZR" } };
-        for (int f = 0; f < 6; f++) for (int i = 0; i < 6; i++) { uint32_t lg, sl[2], id[2] = { 0xffffffffu, 0xffffffffu }; memcpy(&lg, b + 0x2d13cbc + 12 * i, 4); memcpy(sl, b + 0x2d13cbc + 12 * i + 4, 8); if (lg != face[f].lg) continue;
-            for (int k = 0; k < 2; k++) if (sl[k] < 12) { memcpy(&id[k], b + 0x2d5f0c0 + (uint64_t)(bank + sl[k]) * 28, 4); if (id[k] == 0xffffffffu && bank) memcpy(&id[k], b + 0x2d5f0c0 + (uint64_t)sl[k] * 28, 4); }   // II 组那格空着就看 I 组那格（「切换武器时更换技能键」关着时两组共用前 12 格，同 dm_freetp.c） | If the set II slot is empty, look at the set I slot (with "Weapon Swap Separate Skill Buttons" off both sets share the first 12 slots, same as dm_freetp.c)
+        for (int f = 0; f < 6; f++) for (int i = 0; i < 6; i++) { uint32_t lg, sl[2], id[2] = { 0xffffffffu, 0xffffffffu }; memcpy(&lg, b + DA(0x2d13cbc) + 12 * i, 4); memcpy(sl, b + DA(0x2d13cbc) + 12 * i + 4, 8); if (lg != face[f].lg) continue;
+            for (int k = 0; k < 2; k++) if (sl[k] < 12) { memcpy(&id[k], b + DA(0x2d5f0c0) + (uint64_t)(bank + sl[k]) * 28, 4); if (id[k] == 0xffffffffu && bank) memcpy(&id[k], b + DA(0x2d5f0c0) + (uint64_t)sl[k] * 28, 4); }   // II 组那格空着就看 I 组那格（「切换武器时更换技能键」关着时两组共用前 12 格，同 dm_freetp.c） | If the set II slot is empty, look at the set I slot (with "Weapon Swap Separate Skill Buttons" off both sets share the first 12 slots, same as dm_freetp.c)
             L += (size_t)snprintf(o + L, L < sizeof o ? sizeof o - L : 0, " %s=%d/%d", face[f].nm, (int)id[0], (int)id[1]); }
         LOG("手柄 / 触屏布局：技能格（技能号，/ 后是按着 ZL 的第二组，-1 = 空；当前武器组 %d）%s", dm_swapskill_wset(), o); }
 }

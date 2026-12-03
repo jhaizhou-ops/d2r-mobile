@@ -1,0 +1,6 @@
+# 1.0.34.0（db0507f3…）→ 1.0.35.0（721f42ea…）：自动对位没覆盖到、逐条反汇编核过的地址 | addresses the automatic map does not cover, checked by disassembly
+# 旧地址	新地址	说明 | old	new	note
+2c620c	2c735c	走跑偏好初始化 str wzr,[x8,#0xe50]：前后两段平移 0x1154 / 0x1180，这一处函数没变，平移 0x1154 | walk/run preference init; the function is unchanged, shift 0x1154
+2c6210	2c7360	同上，下一条 adrp | same, the next adrp
+39d724	39e4b0	符文之语用的函数入口：函数里 [x0,#0x608] 变成 #0x610（物品控件类 0x600 以后 +8），入口平移 0xd8c | runeword helper entry; [x0,#0x608] became #0x610 inside, entry shift 0xd8c
+7f5630	7f6f00	取字符串的函数入口：栈帧 0xc0 → 0xd0，函数改过，入口平移 0x18d0 | string lookup entry; the stack frame grew, entry shift 0x18d0
