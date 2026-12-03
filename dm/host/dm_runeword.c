@@ -92,7 +92,7 @@ static int grid_xy(uint64_t it, int *x, int *y) { uint64_t pp = *(uint64_t *)(it
 //   ④ destroy the preview item following main+0xafaee8–0xafaf74. May only be called on the game main thread
 typedef struct { char *p; uint64_t len, cap; } gstr_t;
 typedef struct { uint64_t d[5]; uint64_t item; } preview_t;
-static void g_free(uint8_t *b, void *p) { if (!(*(volatile uint8_t *)(b + 0x3211700) & 1)) return; uint64_t a = *(uint64_t *)(b + 0x32116f8); ((void (*)(uint64_t, void *))(*(uint64_t *)(*(uint64_t *)a + 0x28)))(a, p); }
+static void g_free(uint8_t *b, void *p) { if (!(*(volatile uint8_t *)(b + DA(0x3211700)) & 1)) return; uint64_t a = *(uint64_t *)(b + DA(0x32116f8)); ((void (*)(uint64_t, void *))(*(uint64_t *)(*(uint64_t *)a + 0x28)))(a, p); }
 static void preview_drop(uint8_t *b, preview_t *h) {
     uint64_t *obj = (h->d[0] & 1) ? (uint64_t *)(h->d[0] & ~1ull) : (uint64_t *)h;
     if (h->item) { uint64_t it = h->item; ((void (*)(void *, uint64_t *))(*(uint64_t *)(*obj + 0x10)))(obj, &it); h->item = 0; }

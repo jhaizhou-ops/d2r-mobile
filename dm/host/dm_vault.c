@@ -136,7 +136,7 @@ static void vault_desc(uint8_t *b, uint64_t G, uint64_t player, uint32_t req) {
     typedef struct { char *p; uint64_t len, cap; } gstr_t; struct { uint64_t n; uint8_t has; } cnt = { 0, 0 };
     gstr_t r = ((gstr_t (*)(uint64_t, uint64_t, uint64_t, int, int, int, void *, void *))(b + DA(0x374f00)))(player, player, nu, 0, 1, 0, NULL, &cnt);
     size_t n = r.p && r.len < sizeof g_desc ? r.len : (r.p ? sizeof g_desc - 1 : 0); if (n) memcpy(g_desc, r.p, n); g_desc[n] = 0;
-    if (r.p && !(r.cap >> 63) && (*(volatile uint8_t *)(b + 0x3211700) & 1)) { uint64_t a = *(uint64_t *)(b + 0x32116f8); ((void (*)(uint64_t, void *))(*(uint64_t *)(*(uint64_t *)a + 0x28)))(a, r.p); }   // 游戏分配器释放（同 dm_runeword.c g_free） | Free with the game allocator (same as dm_runeword.c g_free)
+    if (r.p && !(r.cap >> 63) && (*(volatile uint8_t *)(b + DA(0x3211700)) & 1)) { uint64_t a = *(uint64_t *)(b + DA(0x32116f8)); ((void (*)(uint64_t, void *))(*(uint64_t *)(*(uint64_t *)a + 0x28)))(a, r.p); }   // 游戏分配器释放（同 dm_runeword.c g_free） | Free with the game allocator (same as dm_runeword.c g_free)
     ((void (*)(uint64_t, uint64_t))(b + DA(0x658be0)))(G, nu);
     if (n) atomic_store(&g_desc_ready, 1);
 }

@@ -120,7 +120,7 @@ static int loc_has(uint64_t map, const char *key, size_t n, uint64_t *bucket) {
 }
 static void loc_add(uint64_t map, const char *key, const char *val) {
     size_t n = strlen(key); uint64_t bucket; if (loc_has(map, key, n, &bucket)) return;
-    uint64_t al = rd((uint64_t)(uintptr_t)(B + 0x32116f8)); if (!al) return;
+    uint64_t al = rd((uint64_t)(uintptr_t)(B + DA(0x32116f8))); if (!al) return;
     uint64_t *nd = ((uint64_t *(*)(uint64_t, uint64_t, int))(uintptr_t)rd(rd(al) + 0x10))(al, 0x30, 16); if (!nd) return;
     nd[1] = (uint64_t)(uintptr_t)key; nd[2] = n; nd[3] = 0; nd[4] = (uint64_t)(uintptr_t)val; nd[5] = strlen(val); nd[0] = rd(bucket);
     __atomic_store_n((uint64_t *)(uintptr_t)bucket, (uint64_t)(uintptr_t)nd, __ATOMIC_RELEASE);

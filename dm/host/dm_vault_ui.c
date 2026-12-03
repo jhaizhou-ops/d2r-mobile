@@ -182,7 +182,7 @@ static void vu_sets(uint8_t *b, uint64_t vt) {
 //   matched byte by byte on the host against row 0 of UniqueItems / SetItems); main+0x374f00(player, player, item, 0, 1, 0, property list, &{count, 1}) returns the whole description via x8 (with ranges, line order reversed); destroy the preview item following 0xafaee8.
 typedef struct { char *p; uint64_t len, cap; } gstr_t;
 typedef struct { uint64_t d[5]; uint64_t item; } preview_t;
-static void vu_gfree(uint8_t *b, void *p) { if (!(*(volatile uint8_t *)(b + 0x3211700) & 1)) return; uint64_t a = *(uint64_t *)(b + 0x32116f8); ((void (*)(uint64_t, void *))(*(uint64_t *)(*(uint64_t *)a + 0x28)))(a, p); }
+static void vu_gfree(uint8_t *b, void *p) { if (!(*(volatile uint8_t *)(b + DA(0x3211700)) & 1)) return; uint64_t a = *(uint64_t *)(b + DA(0x32116f8)); ((void (*)(uint64_t, void *))(*(uint64_t *)(*(uint64_t *)a + 0x28)))(a, p); }
 static void vu_preview_drop(uint8_t *b, preview_t *h) {   // 同 dm_runeword.c preview_drop | Same as dm_runeword.c preview_drop
     uint64_t *obj = (h->d[0] & 1) ? (uint64_t *)(h->d[0] & ~1ull) : (uint64_t *)h;
     if (h->item) { uint64_t it = h->item; ((void (*)(void *, uint64_t *))(*(uint64_t *)(*obj + 0x10)))(obj, &it); h->item = 0; }

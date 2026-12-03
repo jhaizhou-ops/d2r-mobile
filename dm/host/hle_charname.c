@@ -40,7 +40,7 @@ HLE_FORCE("isalpha", "离线角色名放行非 ASCII：只对角色名三处校�
 // and when inline the word right after it is the wrapped function pointer. Clear it only when what it wraps is exactly the naming filter function main+0xe09190; returns 1 = cleared
 int dm_charname_unfilter(void) {
     uintptr_t b = main_base(); if (!b) return 0;
-    uint64_t *fn = (uint64_t *)(b + 0x3213dd8);
+    uint64_t *fn = (uint64_t *)(b + DA(0x3213dd8));
     if (fn[0] == 1 || fn[1] != b + DA(0xe09190)) return 0;
     fn[0] = 1; return 1;
 }
