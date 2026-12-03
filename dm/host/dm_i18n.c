@@ -6,6 +6,7 @@
 // 语言：游戏设过（SetLanguage 观测门）就以它为准；之前（资源下载页、进前端前）读存档 Settings/Settings.json 的 "Language"；
 //   没有设置文件 = 首次安装，按 iOS 系统语言（dm_sys_lang）。
 #include "dm_i18n.h"
+#include "dm_port.h"
 #include "dm_i18n_tab.h"
 #include <TargetConditionals.h>
 #include <stdio.h>
@@ -94,6 +95,6 @@ const char *dm_untag(const char *s) {
 const char *dm_str(uint8_t *b, const char *key) {
     if (!b) return dm_ui(key);
     struct { const char *k; uint64_t n; } s = { key, strlen(key) };
-    const char *r = ((const char *(*)(void *))(b + 0x7f5630))(&s);
+    const char *r = ((const char *(*)(void *))(b + DA(0x7f5630)))(&s);
     return r && *r && strcmp(r, key) ? r : dm_ui(key);   // 覆盖层里没有这个键（不该发生）就退回编译期表 | if the overlay lacks this key (should not happen), fall back to the compile-time table
 }

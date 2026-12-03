@@ -15,6 +15,7 @@
 //   project the hit point back onto the original picture, then test it with the original body box / footprint diamond / selection box (dm_cam_tap_for_unit).
 // Switch: environment variable DM_CAM=1 over-the-shoulder, =2 first person (the stick walks and strafes relative to the view, no follow; the view turns by dragging on the right half / the turn buttons / sensors); unset = off. When off, or when the backend publishes no matrices (the Vulkan backend on Android / HarmonyOS), everything here returns unchanged.
 #include "dm.h"
+#include "dm_port.h"
 #include "dm_cursor.h"
 #include "dm_uiscreen.h"
 #include <math.h>
@@ -133,7 +134,7 @@ static void ahead_vec(int k, float *x, float *z) { float s = ahead_len(), a = (f
 void svc_cam_ahead(uint64_t *regs) {
     static uint8_t *B;
     if (!B) for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) B = (uint8_t *)g_mod[i].base;
-    regs[0] = ((uint64_t (*)(uint64_t))(B + 0x1628978))(regs[0]);
+    regs[0] = ((uint64_t (*)(uint64_t))(B + DA(0x1628978)))(regs[0]);
     int k = atomic_load(&g_ahead_k);
     uint8_t *ctl = (uint8_t *)(uintptr_t)regs[19], *cam = (uint8_t *)(uintptr_t)regs[20];
     if (k < 0 || !ctl || !cam || dm_cam_mode() <= 0 || (long long)(now_s() * 1000) - atomic_load(&g_ahead_seen_ms) > 500) { atomic_store(&g_ahead_applied, -1); return; }

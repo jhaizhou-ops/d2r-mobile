@@ -33,6 +33,7 @@
 // One more safety net when reading the sidecar file on join: if an item's bytes in the sidecar file already appear in the original saves (already withdrawn), it is removed from the chronicle (this only deduplicates, never loses items out of nowhere).
 // Format (little-endian): 'SWVT' u16 version 1 u16 entry count; per entry u8 type (0 set item / 1 unique) u8 reserved u16 row number u16 bitstream length + bitstream (the bytes of that item as the game itself writes it in a save, including socketed ones).
 #include <time.h>
+#include "dm_port.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -79,7 +80,7 @@ int dm_item_write(uint8_t *b, uint64_t it, uint8_t *buf); uint64_t dm_item_make(
 void *dm_memfind(const uint8_t *h, size_t hn, const uint8_t *n, size_t nn);
 
 static const char *vault_name(uint8_t *b) {   // 同游戏选共享仓库名：DLC 类型（3）= ModernSharedStash*、毁灭之王类型（2）= SharedStash*；状态位 2 = 专家 | Same as the game's choice of shared stash name: DLC type (3) = ModernSharedStash*, Lord of Destruction type (2) = SharedStash*; status bit 2 = hardcore
-    uint8_t mode = *(uint8_t *)(b + 0x2127c48); int hc = (*(uint16_t *)(b + 0x21278d5) >> 2) & 1;
+    uint8_t mode = *(uint8_t *)(b + DA(0x2127c48)); int hc = (*(uint16_t *)(b + DA(0x21278d5)) >> 2) & 1;
     if (mode == 3) return hc ? "ModernSharedStashHardCoreV2" : "ModernSharedStashSoftCoreV2";
     if (mode == 2) return hc ? "SharedStashHardCoreV2" : "SharedStashSoftCoreV2";
     return NULL;   // 经典类型：没有共享仓库，也不开编年史仓库 | Classic type: no shared stash, and no chronicle vault either
@@ -133,10 +134,10 @@ static void vault_desc(uint8_t *b, uint64_t G, uint64_t player, uint32_t req) {
     int k = vfind((int)(req >> 16 & 0xff), (int)(req & 0xffff)); if (k < 0) return;
     uint64_t nu = dm_item_make(b, G, 0, g_v[k].data, g_v[k].len, NULL); if (!nu) { LOG("【红】编年史仓库：说明——位流建不出物品"); return; }
     typedef struct { char *p; uint64_t len, cap; } gstr_t; struct { uint64_t n; uint8_t has; } cnt = { 0, 0 };
-    gstr_t r = ((gstr_t (*)(uint64_t, uint64_t, uint64_t, int, int, int, void *, void *))(b + 0x374f00))(player, player, nu, 0, 1, 0, NULL, &cnt);
+    gstr_t r = ((gstr_t (*)(uint64_t, uint64_t, uint64_t, int, int, int, void *, void *))(b + DA(0x374f00)))(player, player, nu, 0, 1, 0, NULL, &cnt);
     size_t n = r.p && r.len < sizeof g_desc ? r.len : (r.p ? sizeof g_desc - 1 : 0); if (n) memcpy(g_desc, r.p, n); g_desc[n] = 0;
     if (r.p && !(r.cap >> 63) && (*(volatile uint8_t *)(b + 0x3211700) & 1)) { uint64_t a = *(uint64_t *)(b + 0x32116f8); ((void (*)(uint64_t, void *))(*(uint64_t *)(*(uint64_t *)a + 0x28)))(a, r.p); }   // 游戏分配器释放（同 dm_runeword.c g_free） | Free with the game allocator (same as dm_runeword.c g_free)
-    ((void (*)(uint64_t, uint64_t))(b + 0x658be0))(G, nu);
+    ((void (*)(uint64_t, uint64_t))(b + DA(0x658be0)))(G, nu);
     if (n) atomic_store(&g_desc_ready, 1);
 }
 int dm_vault_has(int kind, int idx) { pthread_mutex_lock(&g_vmu); int r = g_loaded && vfind(kind, idx) >= 0; pthread_mutex_unlock(&g_vmu); return r; }   // 界面读（游戏主线程）：这一格存着没有 | UI read (game main thread): whether this cell holds a stored item
@@ -149,7 +150,7 @@ int dm_vault_has(int kind, int idx) { pthread_mutex_lock(&g_vmu); int r = g_load
 // Storing them in the chronicle would block quest progress: neither Deposit nor manual storing accepts them; ones already stored can still be withdrawn as usual
 int dm_item_quest(uint8_t *b, uint64_t it) {
     uint8_t ver = *(uint8_t *)(it + 0x1bd); if (ver < 1 || ver > 3) return 0;
-    uint64_t t = *(uint64_t *)(b + 0x2d64a18 + (uint64_t)ver * 16); uint64_t recs = t ? *(uint64_t *)(t + 0x15c0) : 0; uint32_t cls = *(uint32_t *)(it + 4);
+    uint64_t t = *(uint64_t *)(b + DA(0x2d64a18) + (uint64_t)ver * 16); uint64_t recs = t ? *(uint64_t *)(t + 0x15c0) : 0; uint32_t cls = *(uint32_t *)(it + 4);
     return recs && cls < *(uint32_t *)(t + 0x15c8) && *(uint8_t *)(recs + (uint64_t)cls * 0x1c0 + 0x13a) != 0;
 }
 static int item_key(uint8_t *b, uint64_t it, int *kind, int *idx) {   // 已鉴定的暗金 / 套装件：类型（1 暗金 / 0 套装）与表里的行号（物品数据 +0x34，同编年史登记 main+0x6bd760）；任务物品不收 | Identified unique / set item: type (1 unique / 0 set) and row number in the table (item data +0x34, same as the chronicle registration main+0x6bd760); quest items are not accepted
@@ -167,9 +168,9 @@ static int deposit(uint8_t *b, uint64_t G, uint64_t player, uint32_t id, const c
     static uint8_t buf[VBYTES]; int len = dm_item_write(b, it, buf); if (!len) return -3;
     int old = vfind(kind, idx); uint8_t *keep = malloc((size_t)len); if (!keep) return -3; memcpy(keep, buf, (size_t)len);
     int page = *(uint8_t *)(d + 0x55), x = pp ? *(int32_t *)(pp + 0x10) : 0, y = pp ? *(int32_t *)(pp + 0x14) : 0;
-    ((void (*)(uint64_t))(b + 0x55e430))(it);
-    ((void (*)(uint64_t, uint64_t, uint64_t, int, int, int, int, int, int))(b + 0x642f70))(G, player, it, 0x20, 4, 0, page, y, x);
-    ((void (*)(uint64_t, uint64_t))(b + 0x658be0))(G, it);
+    ((void (*)(uint64_t))(b + DA(0x55e430)))(it);
+    ((void (*)(uint64_t, uint64_t, uint64_t, int, int, int, int, int, int))(b + DA(0x642f70)))(G, player, it, 0x20, 4, 0, page, y, x);
+    ((void (*)(uint64_t, uint64_t))(b + DA(0x658be0)))(G, it);
     pend_add(1, kind, idx, keep, len);
     if (old >= 0) { free(g_v[old].data); g_v[old].data = keep; g_v[old].len = (uint16_t)len; }   // 交换的旧件已在调用处先取出 | The old item of a swap has already been withdrawn at the call site
     else { if (g_nv >= VMAX) { free(keep); return -4; } g_v[g_nv++] = (ventry){ (uint8_t)kind, (uint16_t)idx, (uint16_t)len, keep }; }
@@ -183,7 +184,7 @@ static int deposit(uint8_t *b, uint64_t G, uint64_t player, uint32_t id, const c
 // Dragged back to a specified drop point in the inventory: item image center (fx, fy) (cells) → top-left corner = round(center − size / 2); if it goes outside the inventory or overlaps another item in the inventory (server inventory structure, page 0, stored, by each one's top-left corner and size), it is not placed.
 // Size = item table row +0x11e / +0x11f (the same two bytes the original game's free-spot search 0x55f620 reads)
 static int bag_fits(uint8_t *b, uint64_t player, uint64_t nu, uint64_t at, uint32_t *ox, uint32_t *oy) {
-    uint8_t ver = *(uint8_t *)(nu + 0x1bd); uint64_t t = ver >= 1 && ver <= 3 ? *(uint64_t *)(b + 0x2d64a18 + ver * 16) : 0; if (!t) return 0;
+    uint8_t ver = *(uint8_t *)(nu + 0x1bd); uint64_t t = ver >= 1 && ver <= 3 ? *(uint64_t *)(b + DA(0x2d64a18) + ver * 16) : 0; if (!t) return 0;
     uint64_t ir = *(uint64_t *)(t + 0x15c0); uint32_t in = *(uint32_t *)(t + 0x15c8);
 #define ISZ(it, o) (*(uint32_t *)((it) + 4) < in ? *(uint8_t *)(ir + (uint64_t)*(uint32_t *)((it) + 4) * 0x1c0 + (o)) : 1)
     int w = ISZ(nu, 0x11e), h = ISZ(nu, 0x11f), cols = (int)(at >> 8 & 0xff), rows = (int)(at & 0xff);
@@ -208,13 +209,13 @@ static int withdraw(uint8_t *b, uint64_t G, uint64_t player, int kind, int idx) 
     // (same as taking multiple items in dm_actions.c and the original game's "put back to inventory" 0x3bdb10). If it does not fit: the item is freed, the vault is untouched, and the main thread is asked to play the original game's error sound (same as when the original inventory is full)
     { uint64_t inv = *(uint64_t *)(player + 0x90); uint32_t cls = *(uint32_t *)(player + 4), fx = 0, fy = 0;
       uint64_t at = atomic_exchange(&g_take_at, 0);   // 拖回背包：放在指定落点，放不下就不取（不改找别的空位） | Dragged back to the inventory: place at the specified drop point, and do not withdraw if it does not fit (no falling back to another free spot)
-      if (at ? !bag_fits(b, player, nu, at, &fx, &fy) : (!inv || cls > 7 || !((int (*)(uint64_t, uint64_t, int, uint32_t *, uint32_t *, int))(b + 0x55f620))(inv, nu, *(int32_t *)(b + 0x1dae684 + cls * 8 + 4), &fx, &fy, 0))) {
-          ((void (*)(uint64_t, uint64_t))(b + 0x658be0))(G, nu); atomic_store(&g_full_snd, 1); LOG("编年史仓库：取出 %s %d —— 背包放不下，不取（仓库不动）", kind ? "暗金" : "套装件", idx); return -8; }
-      uint64_t nd = *(uint64_t *)(nu + 0x10), ip = *(uint64_t *)(nu + 0x38); if (!nd || !ip) { ((void (*)(uint64_t, uint64_t))(b + 0x658be0))(G, nu); return -9; }
+      if (at ? !bag_fits(b, player, nu, at, &fx, &fy) : (!inv || cls > 7 || !((int (*)(uint64_t, uint64_t, int, uint32_t *, uint32_t *, int))(b + DA(0x55f620)))(inv, nu, *(int32_t *)(b + DA(0x1dae684) + cls * 8 + 4), &fx, &fy, 0))) {
+          ((void (*)(uint64_t, uint64_t))(b + DA(0x658be0)))(G, nu); atomic_store(&g_full_snd, 1); LOG("编年史仓库：取出 %s %d —— 背包放不下，不取（仓库不动）", kind ? "暗金" : "套装件", idx); return -8; }
+      uint64_t nd = *(uint64_t *)(nu + 0x10), ip = *(uint64_t *)(nu + 0x38); if (!nd || !ip) { ((void (*)(uint64_t, uint64_t))(b + DA(0x658be0)))(G, nu); return -9; }
       *(uint8_t *)(nd + 0x55) = 0; *(int32_t *)(ip + 0x10) = (int32_t)fx; *(int32_t *)(ip + 0x14) = (int32_t)fy;   // 背包页、找到的格 | Inventory page, the cell found
-      uint64_t one = nu, ox = 0; ((int (*)(uint64_t, uint64_t, uint64_t *, uint64_t *))(b + 0x6f1940))(G, player, &one, &ox);   // 原版读档放物品：按物品自带的页 / 格放进属主物品栏（个人仓库翻页同一个） | The original game's load-time item placement: puts the item into the owner's inventory structure by the page / cell the item carries (the same one personal stash paging uses)
-      if (!*(uint64_t *)(nd + 0xa0)) { ((void (*)(uint64_t, uint64_t))(b + 0x658be0))(G, nu); LOG("【红】编年史仓库：取出 %s %d —— 放进背包没成（格 %u,%u），仓库不动", kind ? "暗金" : "套装件", idx, fx, fy); return -10; }
-      ((void (*)(uint64_t, uint64_t, uint64_t, int, int, int, int, int, uint64_t))(b + 0x642f70))(G, player, nu, 1, 2, 0, 0, 0, (uint64_t)(fx & 0xffff) | (uint64_t)fy << 16);   // 通知客户端，同收包 0x18 的处理 0x6d0050 | Notify the client, same as the handler 0x6d0050 for received packet 0x18
+      uint64_t one = nu, ox = 0; ((int (*)(uint64_t, uint64_t, uint64_t *, uint64_t *))(b + DA(0x6f1940)))(G, player, &one, &ox);   // 原版读档放物品：按物品自带的页 / 格放进属主物品栏（个人仓库翻页同一个） | The original game's load-time item placement: puts the item into the owner's inventory structure by the page / cell the item carries (the same one personal stash paging uses)
+      if (!*(uint64_t *)(nd + 0xa0)) { ((void (*)(uint64_t, uint64_t))(b + DA(0x658be0)))(G, nu); LOG("【红】编年史仓库：取出 %s %d —— 放进背包没成（格 %u,%u），仓库不动", kind ? "暗金" : "套装件", idx, fx, fy); return -10; }
+      ((void (*)(uint64_t, uint64_t, uint64_t, int, int, int, int, int, uint64_t))(b + DA(0x642f70)))(G, player, nu, 1, 2, 0, 0, 0, (uint64_t)(fx & 0xffff) | (uint64_t)fy << 16);   // 通知客户端，同收包 0x18 的处理 0x6d0050 | Notify the client, same as the handler 0x6d0050 for received packet 0x18
     }
     uint64_t ip = *(uint64_t *)(nu + 0x38);
     pend_add(0, kind, idx, g_v[k].data, g_v[k].len);
@@ -228,7 +229,7 @@ static int withdraw(uint8_t *b, uint64_t G, uint64_t player, int kind, int idx) 
 // location / mode / page / cell / item code / quality (attached units are fetched via 0x45f5f0(main+0x2d603a0, id & 0x7f, id, 0), same as 0x652650)
 static void item_dump_list(uint8_t *b, uint64_t owner, const char *who) {
     uint64_t inv = owner ? *(uint64_t *)(owner + 0x90) : 0, it = inv && *(uint32_t *)inv == 0x01020304 ? *(uint64_t *)(inv + 0x10) : 0; int n = 0;
-    for (int k = 0; it && k < 4096; k++) { uint64_t d = *(uint64_t *)(it + 0x10), pp = *(uint64_t *)(it + 0x38); if (!d) break; uint32_t c = ((uint32_t (*)(uint64_t))(b + 0x570260))(it);
+    for (int k = 0; it && k < 4096; k++) { uint64_t d = *(uint64_t *)(it + 0x10), pp = *(uint64_t *)(it + 0x38); if (!d) break; uint32_t c = ((uint32_t (*)(uint64_t))(b + DA(0x570260)))(it);
         LOG("物品清点 %s：%.4s 品质 %u 方式 %u 页 %u 格 %d,%d", who, (const char *)&c, *(uint32_t *)d, *(uint32_t *)(it + 0xc), *(uint8_t *)(d + 0x55), pp ? *(int32_t *)(pp + 0x10) : -1, pp ? *(int32_t *)(pp + 0x14) : -1); n++; it = *(uint64_t *)(d + 0xb0); }
     LOG("物品清点 %s：共 %d 件", who, n);
 }
@@ -236,7 +237,7 @@ static void item_dump(uint8_t *b, uint64_t player) {
     item_dump_list(b, player, "角色");
     uint64_t inv = *(uint64_t *)(player + 0x90); int k = 0;
     for (uint64_t en = inv ? *(uint64_t *)(inv + 0x68) : 0; en && k < 32; en = *(uint64_t *)(en + 0x10), k++) { uint32_t uid = *(uint32_t *)en; char who[48];
-        uint64_t u = ((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + 0x45f5f0))((uint64_t)(uintptr_t)(b + 0x2d603a0), uid & 0x7f, uid, 0);
+        uint64_t u = ((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + DA(0x45f5f0)))((uint64_t)(uintptr_t)(b + DA(0x2d603a0)), uid & 0x7f, uid, 0);
         snprintf(who, sizeof who, "附属单位 %u（类 %u）", uid, *(uint8_t *)(en + 0xa)); item_dump_list(b, u, who); }
 }
 void dm_vault_tick(uint64_t G, uint64_t player, uint8_t *b) {   // 服务端拍（diag.c hud_tick）；不在局内 player 为 0 | Server tick (hud_tick in diag.c); player is 0 when not in a run

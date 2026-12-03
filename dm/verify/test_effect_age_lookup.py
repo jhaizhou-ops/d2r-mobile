@@ -11,7 +11,7 @@ from unicorn.arm64_const import (
     UC_ARM64_REG_X0, UC_ARM64_REG_X1,
 )
 
-from nsoimg import header
+from nsoimg import header, translator
 
 
 ENTRY = 0x144F2C0
@@ -73,6 +73,8 @@ if __name__ == '__main__':
     path = Path(sys.argv[1])
     image = path.read_bytes()
     patch_offset = header(path.parent, 'main')['PATCH_OFF']
+    A = translator(path.parent)   # 地址按 1.0.34 写，换到产物的游戏版本 | addresses are 1.0.34, translated to the output's game version
+    ENTRY, RETURN = A(ENTRY), A(RETURN)
     lookup(image, patch_offset, (2, CRASH_IDS[0], 1, CRASH_IDS[1], CRASH_IDS[2], 0, 3, 2),
            (3., 0., 0.5, 0., 0., 0.5, 0., 2.))
     lookup(image, patch_offset, (0, 1, 2), (0., 4.5, 2.))

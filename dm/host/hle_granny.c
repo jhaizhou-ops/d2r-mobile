@@ -34,6 +34,7 @@
 //   Known not covered: when a chunk read fails (bytes read not equal to bytes requested) the game leaves the loop early and the deferred ctx stays in its initial state -- this only happens on an I/O error, in which case the segment read itself has already failed.
 // DM_GRANNY_PROF=1 (needs DM_BOOTPROF=1 to fix the character select moment): accumulates call count, input bytes and time per guest thread, in two phases "boot → character select main menu" and "after character select".
 #include "hle.h"
+#include "dm_port.h"
 #include <pthread/qos.h>
 #include <stdatomic.h>
 uint32_t thr_cur_handle(void);
@@ -45,8 +46,8 @@ static void (*g_init)(uint64_t, uint64_t);                // 0x11f4c70(ctx + 0x8
 static void g_fns(void) {
     if (g_dec) return;
     module_t *m = NULL; for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) m = &g_mod[i];
-    g_init = (void (*)(uint64_t, uint64_t))(m->base + 0x11f4c70);
-    g_dec = (uint64_t (*)(uint64_t, uint64_t, uint64_t))(m->base + 0x11f4af0);
+    g_init = (void (*)(uint64_t, uint64_t))(m->base + DA(0x11f4c70));
+    g_dec = (uint64_t (*)(uint64_t, uint64_t, uint64_t))(m->base + DA(0x11f4af0));
 }
 
 // ---------- 计时（DM_GRANNY_PROF）----------

@@ -243,11 +243,11 @@ Minimum: **an A14 / M1 chip or later** — the graphics layer needs Metal 3, whi
 
 ## Getting started
 
-Whatever device you play on, you start with **the files of the game you bought**: the Switch release of Diablo II: Resurrected plus the Reign of the Warlock expansion, updated to 1.0.34.0 (the version the console shows; it corresponds to PC version 3.3.94012, and the directory names and tools in this repository use the latter number). This project is built for the version with that expansion; using it without the expansion is not supported and has not been verified. How to prepare them is in [docs/GAME_FILES.md](docs/GAME_FILES.md).
+Whatever device you play on, you start with **the files of the game you bought**: the Switch release of Diablo II: Resurrected plus the Reign of the Warlock expansion, updated to 1.0.34.0 or 1.0.35.0 (the version the console shows; they correspond to PC versions 3.3.94012 and 3.3.95035; the directory names and tools in this repository use 3.3.94012 as a fixed name for either). This project is built for the version with that expansion; using it without the expansion is not supported and has not been verified. How to prepare them is in [docs/GAME_FILES.md](docs/GAME_FILES.md).
 
 > This project provides only tools and an install shell that contains no game content. We do not distribute or endorse, and are not responsible for, any third party distributing game assets, game executables or install packages that contain game content. Please use only game files you legally own.
 
-This project is implemented and verified on the Switch release 1.0.34.0 (which corresponds to PC version 3.3.94012), and by default the tools accept only that version. Community users have reported adapting other versions on their own by following the structure of this repository, and running them successfully. The rule tables are grouped by game version (in `dm/tools/patch_nso.py`, keyed by the build ID of the main program); you are welcome to contribute the version you adapted.
+This project is implemented on the Switch release 1.0.34.0 (which corresponds to PC version 3.3.94012) and also supports 1.0.35.0 (PC 3.3.95035): the tools recognise the version from the main program's build ID and translate every fixed address to the same place in 1.0.35.0 (`dm/tools/port_map.py`). Other versions are refused. Community users have reported adapting other versions on their own by following the structure of this repository, and running them successfully. The rule tables are grouped by game version (in `dm/tools/patch_nso.py`, keyed by the build ID of the main program); you are welcome to contribute the version you adapted.
 
 **Check your device first** and find your section in the table below; the "Which devices are supported" table above tells you which build to use on Apple devices and whether you also need a Legacy Device Pack.
 
@@ -276,7 +276,7 @@ The Apple account used for signing: a paid developer account gives you everythin
 [S2Arm](https://github.com/jhaizhou-ops/S2Arm) is our general Switch porting launcher, and D2R Mobile is the first "downstream deep port" registered in it: when you export this game in S2Arm, it asks whether to use the D2R Mobile route; once chosen, the packing underneath is this repository, and importing, packing, installing and pushing the game resources are all buttons in S2Arm — no terminal, no packing tools to install yourself.
 
 1. Install S2Arm on an Apple silicon Mac ([s2arm.com](https://s2arm.com)) and let its environment check install whatever is missing; sign in to your Apple ID in Xcode (for signing).
-2. Add your game package (.xci / .nsp, with the 1.0.34.0 update) and prod.keys to S2Arm.
+2. Add your game package (.xci / .nsp, with the 1.0.34.0 or 1.0.35.0 update) and prod.keys to S2Arm.
 3. On the Export page tick iPhone / iPad and click Export; when the confirmation page appears, choose "Use D2R-Mobile"; when it is done click "Install on iPhone". Your phone gets a separate D2R Mobile app, the game resources are pushed in by S2Arm, and it opens straight to the main menu.
 
 Status: iPhone / iPad on iOS 26 and later works end to end (packed on a Mac, installed on an iPhone over Wi-Fi, in game); the older-API build for iOS 18 – 25 is not in S2Arm yet. Android, HarmonyOS, the native Mac version and S2Arm on Windows are not connected yet; use the sections below. S2Arm uses the `D2RMobile-s2arm-bundle.zip` attached to every release of this repository; the contract between the two is in [docs/S2ARM.md](docs/S2ARM.md).

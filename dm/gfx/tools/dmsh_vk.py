@@ -79,6 +79,14 @@ for ln in open(MAP):
     if len(c) > 4 and c[0].startswith('main.rodata@'):
         loc.setdefault(c[3], (c[0], int(c[0].split('@')[1], 16))); stage_of[c[3]] = {'顶点': 'vs', '像素': 'ps'}[c[2]]
 
+def main_at(mi, o, key):
+    """映射表登记的是 1.0.34 的偏移；别的版本（1.0.35 起 rodata 整体后移）按控制段哈希 = 键在映像里重新找
+    | the table records 1.0.34 offsets; for other versions find the control segment whose hash equals the key"""
+    if hashlib.sha256(mi[o:o + 0x880]).hexdigest()[:16] == key: return o
+    hits = [m.start() for m in re.finditer(re.escape(bytes.fromhex('34127698')), mi) if hashlib.sha256(mi[m.start():m.start() + 0x880]).hexdigest()[:16] == key]
+    if len(hits) != 1: sys.exit(f'【红】main 映像里找到控制段哈希 {key} 的位置 {len(hits)} 处（要 1 处；MAIN={MAIN}）')
+    return hits[0]
+
 def main_rec(mi, o):
     g = mi.rfind(bytes.fromhex('78563412'), o - 0x1000, o)
     if g < 0 or mi[o:o + 4] != bytes.fromhex('34127698'): sys.exit(f'【红】main 映像 @{o:#x} 不是内嵌着色器控制段（MAIN={MAIN}）')
@@ -234,7 +242,7 @@ for key in keys:
         if 'main' not in packs:
             sys.path.insert(0, os.path.join(HERE, '../../verify')); import nsoimg
             packs['main'] = nsoimg.load(MAIN)
-        rec = main_rec(packs['main'], k)
+        rec = main_rec(packs['main'], main_at(packs['main'], k, key))
     else:
         if name not in packs: packs[name] = records(open(os.path.join(dm_dir, name), 'rb').read())
         rec = packs[name][k]

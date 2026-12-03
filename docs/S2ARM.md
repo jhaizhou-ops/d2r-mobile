@@ -53,7 +53,7 @@ The wording of the log lines is part of the contract; S2Arm reads progress, comp
 
 ## 5. Versions
 
-- Only game version 1.0.34.0: the rewrite rules are registered by the main program's build ID and check the original bytes at every patch site. For any other build ID, `patch_nso.py` names that build and the supported one, then stops without making a package. S2Arm's confirmation page likewise offers this route only for 1.0.34.0; other versions go the standard route.
+- Game versions 1.0.34.0 and 1.0.35.0: the rewrite rules are registered at 1.0.34.0 addresses, 1.0.35.0 is translated to the same places through the address map (`dm/tools/port_map.py`), and every patch site still checks its original bytes. For any other build ID, `patch_nso.py` names that build and the supported ones, then stops without making a package. S2Arm's confirmation page offers this route only for the versions it lists as supported; other versions go the standard route.
 - S2Arm's registry (`pack/downstream/schemes.json` in the S2Arm repository) pins this repository's tag, commit, bundle URL and SHA-256. Upgrading means changing that entry through S2Arm's merge process. After players update S2Arm, their next export uses the new version; unchanged game resources are not pushed again.
 
 ## 6. The extra release step

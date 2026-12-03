@@ -15,6 +15,7 @@
 // The client menu (main+0x42da84) reads the client's own copy of the quest flags (the one [main+0x2d5ec18] points to, same byte 0x52): with bit 0 "used" set it does
 // not offer the reset, with bit 1 set it does. A finished reset or a loaded save can hand bit 0 to the client, so both copies are checked every tick.
 #include "dm.h"
+#include "dm_port.h"
 #include <stdint.h>
 enum { RESPEC_BYTE = 0x52, RESPEC_USED = 1, RESPEC_CAN = 2 };
 static uint8_t *quest_flags(uint64_t player, unsigned diff) {
@@ -32,5 +33,5 @@ void dm_respec_server_step(uint8_t *b, uint64_t G, uint64_t player) {   // ÊúçÂä
     if (!b || !G) return;
     unsigned diff = *(uint8_t *)(G + 0x104); uint8_t *f = quest_flags(player, diff); if (!f) return;
     keep(f, 0, diff);
-    uint64_t c = *(uint64_t *)(b + 0x2d5ec18); uint8_t *cf = c ? *(uint8_t **)c : NULL; if (cf) keep(cf, 1, diff);
+    uint64_t c = *(uint64_t *)(b + DA(0x2d5ec18)); uint8_t *cf = c ? *(uint8_t **)c : NULL; if (cf) keep(cf, 1, diff);
 }

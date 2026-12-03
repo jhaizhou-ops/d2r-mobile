@@ -7,6 +7,7 @@
 // which itself handles "walk over first when far away, interact on arrival" (pending interaction) and the command packets for each kind of target (item 0x16, NPC 0x2f, object 0x41, exit 0x40).
 // The target is handed to it through the "designated target" slot [+0xd10] of the input manager (returned by main+0x2acecc()) (0x4acec4: used whenever non-null). Addresses are offsets into the original 3.3.94012 image. May only be called from the game main thread.
 #include "touch_mac.h"
+#include "dm_port.h"
 #include "dm_uiscreen.h"
 #include "dm_world.h"
 #include "hle.h"
@@ -22,7 +23,7 @@
 #include <TargetConditionals.h>
 
 static uint8_t *wb(void) { static uint8_t *b; if (!b) for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) b = (uint8_t *)g_mod[i].base; return b; }
-static uint64_t w_player(void) { uint8_t *b = wb(); return b ? ((uint64_t (*)(uint32_t))(b + 0x45f9d0))(*(uint32_t *)(b + 0x2d20e4c)) : 0; }
+static uint64_t w_player(void) { uint8_t *b = wb(); return b ? ((uint64_t (*)(uint32_t))(b + DA(0x45f9d0)))(*(uint32_t *)(b + DA(0x2d20e4c))) : 0; }
 static int w_unit_xy(uint64_t u, int *x, int *y) {   // 单位格坐标：物件 / 物品 / 出口砖是路径 +0x10 / +0x14，玩家 / 怪物是路径头的 16 位 x / y（同 0x4acf54–0x4ad038） | unit cell coordinates: for objects / items / exit tiles path +0x10 / +0x14, for players / monsters the 16-bit x / y in the path header (same as 0x4acf54–0x4ad038)
     uint64_t p = *(uint64_t *)(u + 0x38); if (!p) return 0; uint32_t t = *(uint32_t *)u;
     if (t == 2 || t == 4 || t == 5) { *x = *(int32_t *)(p + 0x10); *y = *(int32_t *)(p + 0x14); } else { *x = *(uint16_t *)(p + 2); *y = *(uint16_t *)(p + 6); }
@@ -57,11 +58,11 @@ static void w_interaction_poll(uint64_t pl, uint64_t fr) {
 }
 static int w_interact(uint64_t u) {   // 就近交互：游戏的点击入口（按下，3 帧后松开） | interact nearby: the game's click entry (press, release 3 frames later)
     uint8_t *b = wb(); uint64_t pl = w_player(); int x = 0, y = 0; if (!b || !pl || !u || !w_unit_xy(u, &x, &y)) return 0;
-    uint64_t mgr = ((uint64_t (*)(void))(b + 0x2acecc))(), keep = *(uint64_t *)(mgr + 0xd10);
+    uint64_t mgr = ((uint64_t (*)(void))(b + DA(0x2acecc)))(), keep = *(uint64_t *)(mgr + 0xd10);
     atomic_store(&g_dm_move_allow_until_ns, w_now_ns() + 500000000ull);
     uint64_t trace = w_interaction_begin(pl, u, dm_guest_frame());
     *(uint64_t *)(mgr + 0xd10) = u;
-    int r = ((int (*)(uint64_t, int, int, int, uint64_t))(b + 0x4ace20))(pl, 7, x, y, 0);
+    int r = ((int (*)(uint64_t, int, int, int, uint64_t))(b + DA(0x4ace20)))(pl, 7, x, y, 0);
     *(uint64_t *)(mgr + 0xd10) = keep;
     if (trace) LOG("物件交互诊断：序号 %llu 点击入口返回 %d（尚未确认换图）", (unsigned long long)trace, r);
     g_release_at = dm_guest_frame() + 3; g_rel_x = x; g_rel_y = y;
@@ -91,7 +92,7 @@ static uint64_t g_gnd_stick_seen, g_gnd_stick_at;   // 摇杆时间戳上次读�
 #define W_MON_OK(cat) 0
 #endif
 static struct { uint32_t type, id; uint64_t until_ns, stick, next_fr, still_fr; int on, lx, ly; int n, i, tx, ty, replans, stop_at, empty, direct, alt, alt_on, ax, ay, nearest; uint16_t node[24][2]; } g_go;   // stop_at > 0：只走到这么多格内就停、不交互（测试开关「走到怪旁」用） | stop_at > 0: only walk to within this many cells and stop, without interacting (used by the test switch "walk next to a monster")
-static uint64_t w_find(uint32_t type, uint32_t id) { uint8_t *b = wb(); return type <= 5 ? ((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + 0x45f5f0))((uint64_t)(uintptr_t)(b + 0x2d603a0 + type * 0x400), id & 0x7f, id, type) : 0; }
+static uint64_t w_find(uint32_t type, uint32_t id) { uint8_t *b = wb(); return type <= 5 ? ((uint64_t (*)(uint64_t, uint32_t, uint32_t, uint32_t))(b + DA(0x45f5f0)))((uint64_t)(uintptr_t)(b + DA(0x2d603a0) + type * 0x400), id & 0x7f, id, type) : 0; }
 static void w_go(uint64_t u) { uint64_t dm_stick_last_ns(void); g_go.type = *(uint32_t *)u; g_go.nearest = 0; g_go.id = *(uint32_t *)(u + 8); g_go.until_ns = w_now_ns() + 15000000000ull; g_go.stick = dm_stick_last_ns(); g_go.next_fr = 0; g_go.still_fr = 0; g_go.n = g_go.i = g_go.replans = g_go.empty = g_go.direct = g_go.alt = g_go.alt_on = 0; g_go.stop_at = 0; g_go.on = 1; }
 // 路线规划：宿主自己在游戏的碰撞格上做最短路（广度优先），再拉直成几段直线，逐段发游戏自己的「跑到点」（0x4ad870 + 服务端移动）。只换规划，不换游戏逻辑。
 // 为什么不用游戏的寻路函数（main+0x59fa20）当规划器（三条原因）：①它是「朝目标走、贴着障碍滑」的贪心，会把人带进死角（哈洛加斯走向安亚：停在建筑北墙 22 格外，再算返回 0）；
@@ -210,7 +211,7 @@ static int w_same_room(uint64_t pl, uint64_t u) { uint64_t a = *(uint64_t *)(pl 
 // Only objects of the kind that "look for the teleport tile in the object's own room when operated" have the same-room requirement: objects table record ([version table + 0x1548] + class * 0x168) +0x15e = operate function number, and number 16 (trapdoor, main+0x6aeaa0) does it this way.
 // Other objects (waypoints, chests...) can be operated across rooms all the same, so no detour is made for them
 static int w_needs_room(uint64_t u) { uint8_t *b = wb(); if (*(uint32_t *)u != 2) return 0; uint8_t ver = *(uint8_t *)(u + 0x1bd); if (ver < 1 || ver > 3) return 0;
-    uint64_t t = *(uint64_t *)(b + 0x2d64a18 + (uint64_t)ver * 16); uint32_t cls = *(uint32_t *)(u + 4); if (!t || cls >= *(uint64_t *)(t + 0x1550)) return 0;
+    uint64_t t = *(uint64_t *)(b + DA(0x2d64a18) + (uint64_t)ver * 16); uint32_t cls = *(uint32_t *)(u + 4); if (!t || cls >= *(uint64_t *)(t + 0x1550)) return 0;
     return *(uint8_t *)(*(uint64_t *)(t + 0x1548) + (uint64_t)cls * 0x168 + 0x15e) == 16; }
 static struct { uint32_t id; uint64_t lv, at; int x, y, tries; } g_tile_retry;   // 对出口砖交互过、等着看换没换关卡（见 w_arrive） | interacted with the exit tile and waiting to see whether the level changed (see w_arrive)
 static uint64_t w_level(uint64_t pl) { uint64_t pp = pl ? *(uint64_t *)(pl + 0x38) : 0, r1 = pp ? *(uint64_t *)(pp + 0x20) : 0, r2 = r1 ? *(uint64_t *)(r1 + 0x18) : 0; return r2 ? *(uint64_t *)(r2 + 0x90) : 0; }
@@ -218,8 +219,8 @@ static void w_tile_retry_step(void) {
     if (!g_tile_retry.at || dm_guest_frame() < g_tile_retry.at) return; g_tile_retry.at = 0; uint8_t *b = wb(); uint64_t pl = w_player(); int px = 0, py = 0;
     if (!b || !pl || g_go.on || w_level(pl) != g_tile_retry.lv || !w_unit_xy(pl, &px, &py) || abs(px - g_tile_retry.x) > W_FAR || abs(py - g_tile_retry.y) > W_FAR) return;   // 换了关卡 / 人走开了 / 又点了别的：不管 | level changed / player walked away / something else was tapped: ignore
     uint64_t act = 0; long bd = -1; int ax = 0, ay = 0, ox = g_tile_retry.x, oy = g_tile_retry.y;
-    for (int k = 0; k < 128; k++) for (uint64_t c = *(uint64_t *)(b + 0x2d603a0 + 2 * 0x400 + k * 8); c; c = *(uint64_t *)(c + 0x158)) { int cx = 0, cy = 0;
-        if (!w_unit_xy(c, &cx, &cy) || abs(cx - ox) > 2 || abs(cy - oy) > 2) continue; if (!(((int (*)(uint64_t, int, int, int, int))(b + 0x464a70))(c, 0, 0, -1, -1) & 1) || ((int (*)(int, uint64_t, uint64_t))(b + 0x2f7b7c))(0x165, pl, c) != 2) continue;
+    for (int k = 0; k < 128; k++) for (uint64_t c = *(uint64_t *)(b + DA(0x2d603a0) + 2 * 0x400 + k * 8); c; c = *(uint64_t *)(c + 0x158)) { int cx = 0, cy = 0;
+        if (!w_unit_xy(c, &cx, &cy) || abs(cx - ox) > 2 || abs(cy - oy) > 2) continue; if (!(((int (*)(uint64_t, int, int, int, int))(b + DA(0x464a70)))(c, 0, 0, -1, -1) & 1) || ((int (*)(int, uint64_t, uint64_t))(b + DA(0x2f7b7c)))(0x165, pl, c) != 2) continue;
         long d = (long)(cx - ox) * (cx - ox) + (long)(cy - oy) * (cy - oy); if (bd < 0 || d < bd) { bd = d; act = c; ax = cx; ay = cy; } }
     // 旁边没有把守它的物件：再对出口砖交互，最多补两次。人刚走到 / 刚被挪到就发的那一下服务端有时不认（水晶通道 → 冰冻之河同一站位 2 局 1 进 1 不进；探路「传到旁边立刻交互」也撞过），站定之后再发就认
     // No object guarding it nearby: interact with the exit tile again, at most two more times. The one sent right after the player walked up / was just moved there is sometimes not accepted by the server (Crystalline Passage -> Frozen River, same standing spot, 2 runs: 1 entered, 1 did not; the path probe's "teleport next to it and interact immediately" hit it too), and sending again after standing still is accepted
@@ -238,7 +239,7 @@ static int w_arrive(uint64_t pl, uint64_t u, int px, int py, int ox, int oy, con
     // When an exit is guarded by a door / stairs object, the thing to interact with is that object, not the exit tile: Travincal -> Durance of Hate, sending the interaction (0x40) to the exit tile the server does not change level, while the native primary button at the same position selects the stairs object 386 next to it (0x41) and gets in.
     // So when the exit tile is what was tapped, on arriving ask the game once for its own "current interaction target" (main+0x2f7a0c, exactly what the primary button uses): if it selected an object within 3 cells of the exit tile, interact with that object just like the primary button; otherwise interact with the exit tile as before (the tomb entrances in the Canyon of the Magi have no such object)
     uint64_t act = u; uint8_t *b = wb();
-    if (!g_go.stop_at && b && *(uint32_t *)u == 5) { uint64_t nt = ((uint64_t (*)(uint64_t, uint32_t))(b + 0x2f7a0c))(((uint64_t (*)(void))(b + 0x2acecc))(), *(uint32_t *)(b + 0x2d20e4c)); int nx = 0, ny = 0;
+    if (!g_go.stop_at && b && *(uint32_t *)u == 5) { uint64_t nt = ((uint64_t (*)(uint64_t, uint32_t))(b + DA(0x2f7a0c)))(((uint64_t (*)(void))(b + DA(0x2acecc)))(), *(uint32_t *)(b + DA(0x2d20e4c))); int nx = 0, ny = 0;
         if (nt && nt != u && *(uint32_t *)nt == 2 && w_unit_xy(nt, &nx, &ny) && abs(nx - ox) <= 3 && abs(ny - oy) <= 3) act = nt;
         // 游戏的这个目标逐帧刷新、人刚停下时常是空的（同一现场 5 局里 2 局空，等 20 帧仍空）：空的时候先照旧对出口砖交互，45 帧后人还在原关卡再去找把守它的物件（w_tile_retry_step）——
         // 能进的出口当场就进了，旁边碰巧有箱子也不相干（按结果收窄，不按数据猜）
@@ -285,7 +286,7 @@ static void w_ground_step(uint8_t *b, uint64_t pl) {
     else { gx = g_go.node[g_go.i][0]; gy = g_go.node[g_go.i][1]; }
     if (fr < g_go.next_fr) return; g_go.next_fr = fr + 20;
     atomic_store(&g_dm_move_allow_until_ns, w_now_ns() + 500000000ull);
-    ((void (*)(int, uint64_t, int, int))(b + 0x4ad870))(3, pl, gx, gy);
+    ((void (*)(int, uint64_t, int, int))(b + DA(0x4ad870)))(3, pl, gx, gy);
 }
 #endif
 static void w_go_step(void) {
@@ -300,14 +301,14 @@ static void w_go_step(void) {
     // 走着走着被挡住（规划之后走过来的 NPC、规划没算到的东西）：原地 1 秒没动就重算路线（单位位置在障碍里，重算会换解），重算 3 次还不动才放弃
     // Blocked while walking (an NPC that walked over after planning, something the plan did not account for): after 1 second without moving, recompute the route (unit positions are in the obstacles, so recomputing gives a different solution), and give up only if still not moving after 3 recomputations
     { uint32_t dm_cur_tick(void); uint64_t f = dm_cur_tick(); if (px != g_go.lx || py != g_go.ly || !g_go.still_fr) { g_go.lx = px; g_go.ly = py; g_go.still_fr = f; } else if (g_go.next_fr && f - g_go.still_fr > 25) { if (!g_go.stop_at && dx <= W_FAR && dy <= W_FAR) { w_arrive(pl, u, px, py, ox, oy, "走不进 2 格，就地"); return; } if (g_go.replans++ < 3) { g_go.n = 0; g_go.next_fr = 0; g_go.still_fr = f; } else if (g_go.alt_on) { w_arrive(pl, u, px, py, ox, oy, "换侧走不到，就地"); return; } else { g_go.on = 0; LOG("世界目标：类型 %u id %u 取消（走不过去，停在 %d,%d）", g_go.type, g_go.id, px, py); return; } } }   // 按服务端拍计（50 拍 = 2 秒），不按出图帧：快进测试里帧比拍多得多 | counted in server ticks (50 ticks = 2 seconds), not presented frames: in fast-forward tests there are far more frames than ticks
-    if (g_go.stop_at > 0 && dx <= g_go.stop_at && dy <= g_go.stop_at) { g_go.on = 0; ((void (*)(int, uint64_t, int, int))(b + 0x4ad870))(3, pl, px, py); LOG("世界目标：类型 %u id %u 走到旁边（玩家 %d,%d 目标 %d,%d），不交互", g_go.type, g_go.id, px, py, x, y); return; }
+    if (g_go.stop_at > 0 && dx <= g_go.stop_at && dy <= g_go.stop_at) { g_go.on = 0; ((void (*)(int, uint64_t, int, int))(b + DA(0x4ad870)))(3, pl, px, py); LOG("世界目标：类型 %u id %u 走到旁边（玩家 %d,%d 目标 %d,%d），不交互", g_go.type, g_go.id, px, py, x, y); return; }
     // 出口砖要走到 1 格内才交互：斜对角 2 格处发交互（0x40）服务端不换关卡（水晶通道 → 冰冻之河 5/5 局：玩家 10373,5200、出口砖 10371,5198；差 (1,2)、(1,0) 的两处实测能进）。
     // 2 格内而还没到 1 格时不在这里到达，落到下面「已在 4 格内 → 朝它直走一次」那条；真走不进 1 格的（原地停 1 秒）仍由上面的「就地」兜底
     // An exit tile is interacted with only from within 1 cell: sending the interaction (0x40) from 2 cells away diagonally, the server does not change level (Crystalline Passage -> Frozen River 5/5 runs: player 10373,5200, exit tile 10371,5198; the two spots at offsets (1,2) and (1,0) were measured to get in).
     // Within 2 cells but not yet within 1, do not arrive here; fall through to the "already within 4 cells -> walk straight toward it once" rule below; one that really cannot get within 1 cell (standing still for 1 second) is still caught by the "in place" rule above
     int near = g_go.type == 5 ? 1 : W_NEAR;
     if (!g_go.stop_at && dx <= near && dy <= near) { w_arrive(pl, u, px, py, ox, oy, "到跟前"); return; }
-    if (!g_go.stop_at && g_go.type == 5 && dx <= W_NEAR && dy <= W_NEAR && !g_go.direct) { g_go.n = g_go.i = 0; g_go.direct = 1; g_go.still_fr = 0; g_go.next_fr = dm_guest_frame() + 20; atomic_store(&g_dm_move_allow_until_ns, w_now_ns() + 500000000ull); ((void (*)(int, uint64_t, int, int))(b + 0x4ad870))(3, pl, x, y); return; }
+    if (!g_go.stop_at && g_go.type == 5 && dx <= W_NEAR && dy <= W_NEAR && !g_go.direct) { g_go.n = g_go.i = 0; g_go.direct = 1; g_go.still_fr = 0; g_go.next_fr = dm_guest_frame() + 20; atomic_store(&g_dm_move_allow_until_ns, w_now_ns() + 500000000ull); ((void (*)(int, uint64_t, int, int))(b + DA(0x4ad870)))(3, pl, x, y); return; }
     if (!g_go.stop_at && g_go.type == 5 && g_go.direct) return;   // 直走那一步进行中：等到 1 格内或原地停 1 秒 | the straight-walk step is in progress: wait until within 1 cell or standing still for 1 second
     // 没有路线、或目标（会走动的 NPC）离规划时的位置超过 6 格 → 重新规划
     // No route, or the target (a walking NPC) is more than 6 cells from its position at planning time -> replan
@@ -321,7 +322,7 @@ static void w_go_step(void) {
         // 走到 2 格内或原地停 1 秒后由上面两条判定去交互。离得远时不直走（会顶墙）
         // Already within 4 cells and pathfinding yields no closer point (the target itself occupies the cell, e.g. the act 2 sewer trapdoor: the route's last point is 3 cells from it, and the server does not accept an interaction from 3 cells): walk straight toward it once for just these few cells,
         // and after getting within 2 cells or standing still for 1 second the two rules above decide on the interaction. Do not walk straight when far away (it would push against walls)
-        if (!g_go.stop_at && dx <= W_FAR && dy <= W_FAR) { if (!g_go.direct) { g_go.direct = 1; g_go.still_fr = 0; g_go.next_fr = dm_guest_frame() + 20; atomic_store(&g_dm_move_allow_until_ns, w_now_ns() + 500000000ull); ((void (*)(int, uint64_t, int, int))(b + 0x4ad870))(3, pl, x, y); } return; }
+        if (!g_go.stop_at && dx <= W_FAR && dy <= W_FAR) { if (!g_go.direct) { g_go.direct = 1; g_go.still_fr = 0; g_go.next_fr = dm_guest_frame() + 20; atomic_store(&g_dm_move_allow_until_ns, w_now_ns() + 500000000ull); ((void (*)(int, uint64_t, int, int))(b + DA(0x4ad870)))(3, pl, x, y); } return; }
         if (g_go.alt_on) { w_arrive(pl, u, px, py, ox, oy, "换侧走不到，就地"); return; }
         if (g_go.nearest && !g_go.stop_at && g_go.type == 2 && dx <= 8 && dy <= 8) { w_arrive(pl, u, px, py, ox, oy, "已在能到的最近处，就地"); return; }   // 见 w_plan：目标格被物件自己挡着 | see w_plan: the target cell is blocked by the object itself
         g_go.on = 0;
@@ -330,7 +331,7 @@ static void w_go_step(void) {
     g_go.empty = 0; int gx = g_go.node[g_go.i][0], gy = g_go.node[g_go.i][1];
     uint64_t fr = dm_guest_frame(); if (fr < g_go.next_fr) return; g_go.next_fr = fr + 20;
     atomic_store(&g_dm_move_allow_until_ns, w_now_ns() + 500000000ull);
-    ((void (*)(int, uint64_t, int, int))(b + 0x4ad870))(3, pl, gx, gy);
+    ((void (*)(int, uint64_t, int, int))(b + DA(0x4ad870)))(3, pl, gx, gy);
 }
 // ---- 屏幕点 → 目标 ----
 // 单位 → 屏幕：游戏自己的投影 main+0x90d110(场景 [main+0x2e2a698], 单位, float out[2], 0 脚底 / 1 头顶)（物品名标签定位用的就是它，0x43b62c）；
@@ -358,7 +359,7 @@ int dm_cam_on(void); int dm_cam_tap_for_unit(float tx, float ty, float fx, float
 // older artifacts (without that gate) take the dm_cam_tap_for_unit / dm_cam_unit_to_screen conversion
 int dm_ui_proj_gate(void);
 static int w_cam_convert(void) { return dm_cam_on() && !dm_ui_proj_gate(); }
-static int w_project(uint8_t *b, uint64_t scene, uint64_t u, float *out, int top) { int r = ((int (*)(uint64_t, uint64_t, float *, int))(b + 0x90d110))(scene, u, out, top); if (r) out[1] += dm_ui_proj_dy(); return r; }   // 这里要真实画面坐标：把界面矩形的 y 加回来（见 dm_uiscreen.c） | real picture coordinates are needed here: add the UI rectangle's y back (see dm_uiscreen.c)
+static int w_project(uint8_t *b, uint64_t scene, uint64_t u, float *out, int top) { int r = ((int (*)(uint64_t, uint64_t, float *, int))(b + DA(0x90d110)))(scene, u, out, top); if (r) out[1] += dm_ui_proj_dy(); return r; }   // 这里要真实画面坐标：把界面矩形的 y 加回来（见 dm_uiscreen.c） | real picture coordinates are needed here: add the UI rectangle's y back (see dm_uiscreen.c)
 static int w_in_rect(float px, float py, float cx, float cy, float w, float h, float min, float *d) {
     if (w < min) w = min; if (h < min) h = min; float dx = px - cx, dy = py - cy; if (dx < 0) dx = -dx; if (dy < 0) dy = -dy;
     if (dx > w / 2 || dy > h / 2) return 0; *d = sqrtf(dx * dx + dy * dy); return 1;
@@ -370,28 +371,28 @@ static int w_in_rect(float px, float py, float cx, float cy, float w, float h, f
 static int w_sprite_box(uint8_t *b, uint64_t u, int out[4]) {
     uint64_t tb = *(uint64_t *)(u + 0x78); if (!tb) return 0; uint64_t arr = *(uint64_t *)(tb + 0x28), cnt = *(uint64_t *)(tb + 0x30); if (!arr || !cnt || cnt > 4096) return 0;
     uint32_t type = *(uint32_t *)u, cls = *(uint32_t *)(u + 4), mode = (type <= 1 && *(uint64_t *)(u + 0x40)) ? *(uint32_t *)(u + 0x58) : *(uint32_t *)(u + 0xc);
-    ((void (*)(uint64_t, uint32_t *, uint32_t *, uint32_t *, uint64_t, int))(b + 0x5b23f0))(u, &type, &cls, &mode, (uint64_t)(uintptr_t)(b + 0x1d5a900), 0);
+    ((void (*)(uint64_t, uint32_t *, uint32_t *, uint32_t *, uint64_t, int))(b + DA(0x5b23f0)))(u, &type, &cls, &mode, (uint64_t)(uintptr_t)(b + DA(0x1d5a900)), 0);
     for (uint64_t i = 0; i < cnt; i++) { uint64_t e = arr + i * 16; if (*(uint32_t *)e != mode) continue; uint64_t q = *(uint64_t *)(e + 8), r = q ? *(uint64_t *)(q + 0x18) : 0; if (!r) return 0;
         out[0] = *(int32_t *)(r + 8); out[1] = *(int32_t *)(r + 0xc); out[2] = *(int32_t *)(r + 0x10); out[3] = *(int32_t *)(r + 0x14); return out[1] > out[0] && out[3] > out[2] && out[1] - out[0] < 2000 && out[3] - out[2] < 2000; }
     return 0;
 }
 static uint64_t w_hit(uint8_t *b, float sx, float sy, float min, float *dist, int *by_label) {
-    uint64_t pl = w_player(), scene = *(uint64_t *)(b + 0x2e2a698), best = 0; float bd = 1e9f, d; int brank = 2; *by_label = 0; if (!pl || !scene) return 0;
+    uint64_t pl = w_player(), scene = *(uint64_t *)(b + DA(0x2e2a698)), best = 0; float bd = 1e9f, d; int brank = 2; *by_label = 0; if (!pl || !scene) return 0;
     int RWi = 0, RHi = 0; dm_screen_real(&RWi, &RHi); float RW = RWi > 0 ? RWi : 1, RH = RHi > 0 ? RHi : 1; int cam = w_cam_convert();   // 镜头实验开着：逐个候选换触点（见下） | camera experiment on: convert the touch point per candidate (see below)
     int persp = !cam && dm_cam_on();
     static int dumps; int dump = getenv("DM_WORLD_DUMP") && dumps++ < 3;   // 诊断：前 3 次点按把全部候选及其屏幕矩形打出来 | diagnostics: for the first 3 taps print all candidates and their screen rectangles
-    uint64_t L = (uint64_t)(uintptr_t)(b + 0x2f0fee0), rec = *(uint64_t *)L, n = *(uint64_t *)(L + 8);
+    uint64_t L = (uint64_t)(uintptr_t)(b + DA(0x2f0fee0)), rec = *(uint64_t *)L, n = *(uint64_t *)(L + 8);
     // 标签矩形是界面坐标（游戏投影出来的，已被减掉界面矩形的 y），点按是真实画面坐标：比的时候加回
     // Label rectangles are in UI coordinates (projected by the game, with the UI rectangle's y already subtracted), taps are in real picture coordinates: add it back when comparing
     for (uint64_t k = 0; rec && k < n && k < 512; k++) { int32_t *r = (int32_t *)(rec + k * 0x148); if (r[2] <= 0 || r[3] <= 0 || r[4] == -1) continue;
         if (dump) LOG("世界目标：标签 物品 id %d 矩形 (%d,%d %dx%d)", r[4], r[0], r[1], r[2], r[3]);
         if (w_in_rect(sx, sy, r[0] + r[2] / 2.0f, r[1] + dm_ui_proj_dy() + r[3] / 2.0f, (float)r[2], (float)r[3], min, &d) && d < bd) { uint64_t u = w_find(4, (uint32_t)r[4]); if (u && *(uint32_t *)(u + 0xc) == 3) { bd = d; best = u; brank = 0; *by_label = 1; } } }
     for (int t = 0; t <= 5; t++) { if (t == 3) continue;   // 0 = 玩家类：只认尸体（见下） | 0 = player type: only corpses count (see below)
-        for (int k = 0; k < 128; k++) for (uint64_t u = *(uint64_t *)(b + 0x2d603a0 + t * 0x400 + k * 8); u; u = *(uint64_t *)(u + 0x158)) {
+        for (int k = 0; k < 128; k++) for (uint64_t u = *(uint64_t *)(b + DA(0x2d603a0) + t * 0x400 + k * 8); u; u = *(uint64_t *)(u + 0x158)) {
             if (t == 4 && *(uint32_t *)(u + 0xc) != 3) continue;   // 物品只认在地上的 | items only count when on the ground
-            if (!(((int (*)(uint64_t, int, int, int, int))(b + 0x464a70))(u, 0, 0, -1, -1) & 1)) continue;
+            if (!(((int (*)(uint64_t, int, int, int, int))(b + DA(0x464a70)))(u, 0, 0, -1, -1) & 1)) continue;
             if (t == 0 && u == pl) continue;
-            int cat = ((int (*)(int, uint64_t, uint64_t))(b + 0x2f7b7c))(0x165, pl, u); if (t == 0 ? cat != 9 : t == 1 ? (cat != 5 && !W_MON_OK(cat)) : t == 2 ? cat != 2 : 0) continue;   // 类别 9 = 死亡状态的玩家单位（0x2f7c28–0x2f7c34：main+0x4667a0 对玩家类判模式 0x11）= 尸体，点它 = 取回装备（游戏点击入口对玩家类发 0x13） | category 9 = a player unit in the dead state (0x2f7c28–0x2f7c34: main+0x4667a0 checks mode 0x11 for the player type) = corpse, tapping it = retrieve equipment (the game's click entry sends 0x13 for the player type)
+            int cat = ((int (*)(int, uint64_t, uint64_t))(b + DA(0x2f7b7c)))(0x165, pl, u); if (t == 0 ? cat != 9 : t == 1 ? (cat != 5 && !W_MON_OK(cat)) : t == 2 ? cat != 2 : 0) continue;   // 类别 9 = 死亡状态的玩家单位（0x2f7c28–0x2f7c34：main+0x4667a0 对玩家类判模式 0x11）= 尸体，点它 = 取回装备（游戏点击入口对玩家类发 0x13） | category 9 = a player unit in the dead state (0x2f7c28–0x2f7c34: main+0x4667a0 checks mode 0x11 for the player type) = corpse, tapping it = retrieve equipment (the game's click entry sends 0x13 for the player type)
             float f[2], h[2]; if (!w_project(b, scene, u, f, 0)) continue;
             if (t == 4 || !w_project(b, scene, u, h, 1)) { h[0] = f[0]; h[1] = f[1]; }
             // 越肩镜头、框已在透视画面上（persp）：紧贴镜头近平面的单位，投影会炸成远大于画面的框，点哪都中它（实测沃里夫站在镜头旁：框 12937 × 29403、
@@ -443,11 +444,11 @@ unsigned dm_world_tap(float nx, float ny) { if (nx < 0) nx = 0; if (nx > 1) nx =
 int dm_world_tap_result(unsigned seq) { return atomic_load(&g_tap_done) == seq ? atomic_load(&g_tap_res) : -1; }   // -1 还没执行；0 没有目标（什么都没发）；1 物品 2 NPC 3 物件 4 出口 | -1 not executed yet; 0 no target (nothing sent); 1 item 2 NPC 3 object 4 exit
 int dm_world_has_target(void) { return atomic_load(&g_has_target); }   // 按主键会去交互的目标存在（游戏手柄版自己的选择，main+0x2f7a0c）；任意线程读 | a target that the primary button would interact with exists (the game's own controller-version selection, main+0x2f7a0c); read from any thread
 #if TARGET_OS_OSX
-static int w_hostile(uint8_t *b, uint64_t u) { if (*(uint32_t *)u != 1) return 0; uint64_t pl = w_player(); int c = pl ? ((int (*)(int, uint64_t, uint64_t))(b + 0x2f7b7c))(0x165, pl, u) : 0; return c == 1 || c == 0xa; }
+static int w_hostile(uint8_t *b, uint64_t u) { if (*(uint32_t *)u != 1) return 0; uint64_t pl = w_player(); int c = pl ? ((int (*)(int, uint64_t, uint64_t))(b + DA(0x2f7b7c)))(0x165, pl, u) : 0; return c == 1 || c == 0xa; }
 static uint64_t g_mouse_attack_at;
 static void w_attack(uint64_t u, const char *how) { g_mouse_attack_at = w_now_ns(); if (g_go.on) g_go.on = 0; int r = w_interact(u); static int lg; if (lg++ < 300) LOG("鼠标攻击：%s 类型 1 cls %u id %u → 点击入口 %d", how, *(uint32_t *)(u + 4), *(uint32_t *)(u + 8), r); }
 static void w_walk_step(uint8_t *b) {
-    uint64_t t = atomic_exchange(&g_walk, 0); if (!t) return; uint64_t dm_stick_last_ns(void); uint64_t pl = w_player(), scene = *(uint64_t *)(b + 0x2e2a698); int W = 0, H = 0, px = 0, py = 0; float f[2];
+    uint64_t t = atomic_exchange(&g_walk, 0); if (!t) return; uint64_t dm_stick_last_ns(void); uint64_t pl = w_player(), scene = *(uint64_t *)(b + DA(0x2e2a698)); int W = 0, H = 0, px = 0, py = 0; float f[2];
     dm_screen_real(&W, &H); if (!pl || !scene || W <= 0 || H <= 0 || !w_unit_xy(pl, &px, &py) || !w_project(b, scene, pl, f, 0)) return;
     { float d0 = 0; int lab0 = 0; g_hit_mon = 1; uint64_t mu = w_hit(b, ((t >> 16) & 0xffff) / 65535.0f * W, (t & 0xffff) / 65535.0f * H, H * 0.10f, &d0, &lab0); g_hit_mon = 0;
       if (mu && w_hostile(b, mu)) { if (w_now_ns() - g_gnd_stick_at >= 300000000ull && w_now_ns() - g_mouse_attack_at >= 200000000ull) w_attack(mu, "按住"); return; } }   // 按住时光标下是敌对怪：再打一下（摇杆 / W A S D 刚动过就让给它） | while held with a hostile monster under the pointer: hit once more (yielding to the stick / W A S D if they have just moved)
@@ -456,7 +457,7 @@ static void w_walk_step(uint8_t *b) {
     float sx = ((t >> 16) & 0xffff) / 65535.0f * W, sy = (t & 0xffff) / 65535.0f * H, k = H * 0.00206f, a = (sx - f[0]) / k / 16, c = (sy - f[1]) / k / 8;
     int x = px + (int)lroundf((a + c) / 2), y = py + (int)lroundf((c - a) / 2);
     if (getenv("DM_TEST_WALK_CAL")) { static int n; if (n++ < 3)   // 测试：把画面里各单位的脚底屏幕点按同一条公式反算成格，和它真实所在的格比（量换算误差） | test: back-compute the foot screen points of units on screen into tiles with the same formula and compare with the tiles they are really on (to measure the conversion error)
-        for (int ty = 1; ty <= 2; ty++) for (int kk = 0; kk < 128; kk++) for (uint64_t u = *(uint64_t *)(b + 0x2d603a0 + ty * 0x400 + kk * 8); u; u = *(uint64_t *)(u + 0x158)) { float g[2]; int ux, uy;
+        for (int ty = 1; ty <= 2; ty++) for (int kk = 0; kk < 128; kk++) for (uint64_t u = *(uint64_t *)(b + DA(0x2d603a0) + ty * 0x400 + kk * 8); u; u = *(uint64_t *)(u + 0x158)) { float g[2]; int ux, uy;
             if (!w_unit_xy(u, &ux, &uy) || !w_project(b, scene, u, g, 0) || g[0] < 0 || g[1] < 0 || g[0] > W || g[1] > H) continue; float a2 = (g[0] - f[0]) / k / 16, c2 = (g[1] - f[1]) / k / 8;
             LOG("点地面走：[校] 类型 %d cls %u 脚底 (%.0f,%.0f) 真格 %d,%d 反算 %d,%d 差 %d,%d（离人 %d,%d 格）", ty, *(uint32_t *)(u + 4), g[0], g[1], ux, uy, px + (int)lroundf((a2 + c2) / 2), py + (int)lroundf((c2 - a2) / 2), px + (int)lroundf((a2 + c2) / 2) - ux, py + (int)lroundf((c2 - a2) / 2) - uy, ux - px, uy - py); } }
     if (g_go.on && abs(x - g_gnd_x) <= 1 && abs(y - g_gnd_y) <= 1) return;   // 按住不动时重发的同一格：不重起 | the same tile re-sent while holding still: do not restart
@@ -512,11 +513,11 @@ static _Atomic uint32_t g_watch; static _Atomic uint64_t g_watch_pos;
 void dm_world_watch(int type, uint32_t cls) { atomic_store(&g_watch_pos, 0); atomic_store(&g_watch, type < 0 ? 0 : 0x80000000u | (uint32_t)type << 24 | (cls & 0xffffff)); }
 int dm_world_watch_pos(float *nx, float *ny) { uint64_t v = atomic_load(&g_watch_pos); if (!v) return 0; *nx = ((v >> 16) & 0xffff) / 65535.0f; *ny = (v & 0xffff) / 65535.0f; return 1; }
 static void w_watch_step(uint8_t *b) {
-    uint32_t w = atomic_load(&g_watch); if (!w) return; int t = (w >> 24) & 0x7f; uint32_t cls = w & 0xffffff; uint64_t scene = *(uint64_t *)(b + 0x2e2a698), v = 0;
+    uint32_t w = atomic_load(&g_watch); if (!w) return; int t = (w >> 24) & 0x7f; uint32_t cls = w & 0xffffff; uint64_t scene = *(uint64_t *)(b + DA(0x2e2a698)), v = 0;
     int W = 0, H = 0; dm_screen_real(&W, &H);
-    for (int k = 0; scene && W > 0 && H > 0 && t <= 5 && k < 128 && !v; k++) for (uint64_t u = *(uint64_t *)(b + 0x2d603a0 + t * 0x400 + k * 8); u; u = *(uint64_t *)(u + 0x158)) {
+    for (int k = 0; scene && W > 0 && H > 0 && t <= 5 && k < 128 && !v; k++) for (uint64_t u = *(uint64_t *)(b + DA(0x2d603a0) + t * 0x400 + k * 8); u; u = *(uint64_t *)(u + 0x158)) {
 #if TARGET_OS_OSX
-        if (cls == 0xfffffe) { if (!(((int (*)(uint64_t, int, int, int, int))(b + 0x464a70))(u, 0, 0, -1, -1) & 1) || !w_hostile(b, u)) continue; } else   // 类号 0xfffffe（Mac 合成鼠标脚本的 unit 1,hostile）= 敌对且可选中的怪 | class 0xfffffe (unit 1,hostile in the Mac synthetic mouse script) = hostile and selectable monster
+        if (cls == 0xfffffe) { if (!(((int (*)(uint64_t, int, int, int, int))(b + DA(0x464a70)))(u, 0, 0, -1, -1) & 1) || !w_hostile(b, u)) continue; } else   // 类号 0xfffffe（Mac 合成鼠标脚本的 unit 1,hostile）= 敌对且可选中的怪 | class 0xfffffe (unit 1,hostile in the Mac synthetic mouse script) = hostile and selectable monster
 #endif
         if (cls != 0xffffff ? *(uint32_t *)(u + 4) != cls : (t == 4 && *(uint32_t *)(u + 0xc) != 3)) continue;   // 类号 0xffffff（开关里写 any）= 这一类里任意一个；物品只认在地上的 | class number 0xffffff (written as any in the switch) = any one of this type; items only count when on the ground
         float f[2], h[2]; if (!w_project(b, scene, u, f, 0)) continue;
@@ -537,10 +538,10 @@ static void w_test_xy_step(void) {
     if (nl < 0) { nl = 0; const char *e = getenv("DM_TEST_WORLD_LIST"); char buf[100]; if (e) { strlcpy(buf, e, sizeof buf); for (char *sv, *t = strtok_r(buf, ",", &sv); t && nl < 8; t = strtok_r(NULL, ",", &sv)) lt[nl++] = (uint32_t)atoi(t); } }
     uint32_t dm_cur_tick(void); uint32_t tk = dm_cur_tick(); int px = 0, py = 0; w_unit_xy(pl, &px, &py);
     for (int i = 0; i < nl; i++) if (lt[i] && tk >= lt[i]) { lt[i] = 0; LOG("单位列表（拍 %u，玩家 %d,%d）：", tk, px, py);
-        { const char *e = getenv("DM_TEST_OBJREC"); char buf[80]; if (e) { strlcpy(buf, e, sizeof buf); uint64_t t = *(uint64_t *)(b + 0x2d64a18 + (uint64_t)*(uint8_t *)(pl + 0x1bd) * 16);
+        { const char *e = getenv("DM_TEST_OBJREC"); char buf[80]; if (e) { strlcpy(buf, e, sizeof buf); uint64_t t = *(uint64_t *)(b + DA(0x2d64a18) + (uint64_t)*(uint8_t *)(pl + 0x1bd) * 16);
             for (char *sv, *tkn = strtok_r(buf, ",", &sv); tkn && t; tkn = strtok_r(NULL, ",", &sv)) { uint32_t c = (uint32_t)atoi(tkn); if (c >= *(uint64_t *)(t + 0x1550)) continue; int32_t *r = (int32_t *)(*(uint64_t *)(t + 0x1548) + (uint64_t)c * 0x168); char o[1400]; int k = 0;
                 for (int q = 0; q < 0x168 / 4; q++) k += snprintf(o + k, sizeof o - k, " %d", r[q]); if (k >= (int)sizeof o) k = (int)sizeof o - 1; LOG("物件表记录 cls %u（每格 4 字节，十进制）：%s", c, o); } } }
-        for (int gt = 1; gt <= 5; gt += gt == 2 ? 3 : 1) { char o[1600]; int c2 = 0, cnt = 0; o[0] = 0; for (int k = 0; k < 128; k++) for (uint64_t c = *(uint64_t *)(b + 0x2d603a0 + gt * 0x400 + k * 8); c && cnt < 60; c = *(uint64_t *)(c + 0x158)) { int x = 0, y = 0; w_unit_xy(c, &x, &y); int sel = ((int (*)(uint64_t, int, int, int, int))(b + 0x464a70))(c, 0, 0, -1, -1) & 1, cat = ((int (*)(int, uint64_t, uint64_t))(b + 0x2f7b7c))(0x165, pl, c);
+        for (int gt = 1; gt <= 5; gt += gt == 2 ? 3 : 1) { char o[1600]; int c2 = 0, cnt = 0; o[0] = 0; for (int k = 0; k < 128; k++) for (uint64_t c = *(uint64_t *)(b + DA(0x2d603a0) + gt * 0x400 + k * 8); c && cnt < 60; c = *(uint64_t *)(c + 0x158)) { int x = 0, y = 0; w_unit_xy(c, &x, &y); int sel = ((int (*)(uint64_t, int, int, int, int))(b + DA(0x464a70)))(c, 0, 0, -1, -1) & 1, cat = ((int (*)(int, uint64_t, uint64_t))(b + DA(0x2f7b7c)))(0x165, pl, c);
             c2 += snprintf(o + c2, sizeof o - c2, " c%u/模式%u%s(%d,%d)", *(uint32_t *)(c + 4), *(uint32_t *)(c + 0xc), !sel ? "/不可选" : cat == 2 ? "/物" : cat == 4 ? "/出口" : cat == 5 ? "/人" : cat ? "/别" : "/无类", x, y); if (c2 >= (int)sizeof o) c2 = (int)sizeof o - 1; cnt++; } LOG("  类型 %d：%s", gt, o); } }
     if (cur < 0) { for (int i = 0; i < n; i++) if (!q[i].st && tk >= q[i].at) { cur = i; q[i].st = 1; q[i].until = w_now_ns() + 12000000000ull; g_go.on = 0; g_go.n = g_go.i = 0; LOG("按坐标走：→ %d,%d（从 %d,%d）", q[i].x, q[i].y, px, py); break; } if (cur < 0) return; }
     int dx = abs(q[cur].x - px), dy = abs(q[cur].y - py); static uint64_t nf;
@@ -548,7 +549,7 @@ static void w_test_xy_step(void) {
     while (g_go.i < g_go.n && abs((int)g_go.node[g_go.i][0] - px) <= 1 && abs((int)g_go.node[g_go.i][1] - py) <= 1) { g_go.i++; nf = 0; }
     uint64_t fr = dm_guest_frame(); if (fr < nf) return; nf = fr + 20;
     if (g_go.i >= g_go.n && !w_plan(b, pl, q[cur].x, q[cur].y)) return;
-    atomic_store(&g_dm_move_allow_until_ns, w_now_ns() + 500000000ull); ((void (*)(int, uint64_t, int, int))(b + 0x4ad870))(3, pl, g_go.node[g_go.i][0], g_go.node[g_go.i][1]);
+    atomic_store(&g_dm_move_allow_until_ns, w_now_ns() + 500000000ull); ((void (*)(int, uint64_t, int, int))(b + DA(0x4ad870)))(3, pl, g_go.node[g_go.i][0], g_go.node[g_go.i][1]);
 }
 // 测试开关（造现场用）DM_TEST_WORLD_SEEK="<拍>:<类型>:c<类号>[:L<关卡号>][;…]"：到拍后（写了关卡号就等人到了那个关卡才开始）在当前关卡里找这个单位，找到就走过去交互（同 DM_TEST_WORLD_GO）。
 // 没载入的房间没有物件 / 出口的数据（游戏载入房间时才生成），目标离得远时按类号指不到，所以要让人先过去：服务端一侧（diag.c seek_tp_step）用游戏自己的传送一间房一间房地跳
@@ -575,7 +576,7 @@ static void w_test_seek_step(void) {
         uint64_t am = *(uint64_t *)(lv + 0x1c8); LOG("关卡信息（拍 %u）：关卡号 %u，关卡房间 %d 间（已载入 %d），范围 (%d,%d)–(%d,%d)，玩家 %d,%d；真墓关卡号 %u", tk, *(uint32_t *)(lv + 0x1f8), cnt, ld, x0, y0, x1, y1, px, py, am ? *(uint32_t *)(am + 0x120) : 0); }
     if (cur < 0) { for (int i = 0; i < n; i++) if (!q[i].st && tk >= q[i].at && (!q[i].lvl || q[i].lvl == *(uint32_t *)(lv + 0x1f8))) { cur = i; q[i].st = 1; lv0 = lv; settle = 0; atomic_store(&g_dm_seek_tp, 1); LOG("探路：在关卡 %u 里找 类型 %u 类号 %u", *(uint32_t *)(lv + 0x1f8), q[i].type, q[i].cls); break; } if (cur < 0) return; }
     if (lv != lv0) { LOG("探路：关卡变了（%u），这一条结束", *(uint32_t *)(lv + 0x1f8)); q[cur].st = 2; cur = -1; atomic_store(&g_dm_seek_tp, 0); return; }
-    for (int k = 0; k < 128; k++) for (uint64_t c = *(uint64_t *)(b + 0x2d603a0 + q[cur].type * 0x400 + k * 8); c; c = *(uint64_t *)(c + 0x158)) if (*(uint32_t *)(c + 4) == q[cur].cls) { int x = 0, y = 0; w_unit_xy(c, &x, &y);
+    for (int k = 0; k < 128; k++) for (uint64_t c = *(uint64_t *)(b + DA(0x2d603a0) + q[cur].type * 0x400 + k * 8); c; c = *(uint64_t *)(c + 0x158)) if (*(uint32_t *)(c + 4) == q[cur].cls) { int x = 0, y = 0; w_unit_xy(c, &x, &y);
         { uint32_t ty = *(uint32_t *)c; uint64_t cp = *(uint64_t *)(c + 0x38), cr = cp ? *(uint64_t *)(cp + (ty == 2 || ty == 4 || ty == 5 ? 0 : 0x20)) : 0, cd = cr ? *(uint64_t *)(cr + 0x18) : 0; if (cd && *(uint64_t *)(cd + 0x90) != lv) continue; }   // 只认本关卡里的：相邻关卡已载入的房间里也会有同类号的出口砖（要塞二层找 82 时看见的是一层那块） | only those in this level count: already loaded rooms of adjacent levels can also contain exit tiles with the same class number (looking for 82 on Keep level 2 it saw the one on level 1)
         int s3 = atomic_load(&g_dm_seek_tp); if (s3 == 3) return;
         if (s3 == 1) { g_dm_seek_tp_x = x; g_dm_seek_tp_y = y; atomic_store(&g_dm_seek_tp, 3); LOG("探路：看见 类型 %u 类号 %u 在 %d,%d（玩家 %d,%d）→ 先传到它旁边", q[cur].type, q[cur].cls, x, y, px, py); return; }
@@ -638,7 +639,7 @@ static void w_map_mark_step(void) {
     for (int i = 0; i < 8; i++) if (cnt[i] && cnt[i] <= 8) rare |= 0x10u << i;
     total = 0;
     for (uint64_t r = *(uint64_t *)(lv + 0x10); r && total < 4096; r = *(uint64_t *)(r + 0x48), total++) { uint32_t fl = *(uint32_t *)(r + 0x50); int wp = (fl & 0x30000) != 0; if (!wp && !(fl & rare)) continue;
-        ninit += !*(uint64_t *)(r + 0x58); ((void (*)(int, uint64_t))(b + 0x52dcc0))(ver, r); uint64_t ar = *(uint64_t *)(r + 0x58); if (!ar || (!wp && !*(uint64_t *)(r + 0x78))) continue;
+        ninit += !*(uint64_t *)(r + 0x58); ((void (*)(int, uint64_t))(b + DA(0x52dcc0)))(ver, r); uint64_t ar = *(uint64_t *)(r + 0x58); if (!ar || (!wp && !*(uint64_t *)(r + 0x78))) continue;
         ((void (*)(uint64_t))(uintptr_t)cb)(ar); if (wp) nwp++; else nex++;
         int cx = *(int32_t *)(r + 0x60) * 5 + *(int32_t *)(r + 0x68) * 5 / 2, cy = *(int32_t *)(r + 0x64) * 5 + *(int32_t *)(r + 0x6c) * 5 / 2;
         if (wp) mx_add(cx, cy, DM_MG_WP);
@@ -646,7 +647,7 @@ static void w_map_mark_step(void) {
             if (to && to != lvno && to < 256) mx_add(cx, cy, DM_MG_LVL + (int)to); } }
     double ms = (w_now_ns() - t0) / 1e6;
     if (getenv("DM_TEST_MAP_MARK_CHECK")) { int miss = 0, all = 0, k = 0; for (uint64_t r = *(uint64_t *)(lv + 0x10); r && k < 4096; r = *(uint64_t *)(r + 0x48), k++) { uint32_t fl = *(uint32_t *)(r + 0x50); if (!(fl & 0xff0) || (fl & 0x30000)) continue;
-            ((void (*)(int, uint64_t))(b + 0x52dcc0))(ver, r); if (*(uint64_t *)(r + 0x78)) { all++; if (!(fl & rare)) { miss++; LOG("【红】小地图核对：关卡 %u 房间 (%d,%d) 标志 %#x 有出口链表却没被筛中（少见位 %#x）", lvno, *(int32_t *)(r + 0x60) * 5, *(int32_t *)(r + 0x64) * 5, fl, rare); } } }
+            ((void (*)(int, uint64_t))(b + DA(0x52dcc0)))(ver, r); if (*(uint64_t *)(r + 0x78)) { all++; if (!(fl & rare)) { miss++; LOG("【红】小地图核对：关卡 %u 房间 (%d,%d) 标志 %#x 有出口链表却没被筛中（少见位 %#x）", lvno, *(int32_t *)(r + 0x60) * 5, *(int32_t *)(r + 0x64) * 5, fl, rare); } } }
         LOG("小地图核对：关卡 %u 逐间全筛有出口链表的房间 %d 间，筛法漏 %d 间（少见位 %#x，各位间数 %d/%d/%d/%d/%d/%d/%d/%d）", lvno, all, miss, rare, cnt[0], cnt[1], cnt[2], cnt[3], cnt[4], cnt[5], cnt[6], cnt[7]); }
     LOG("小地图：关卡 %u 进图标出 小站房间 %d 间、出入口房间 %d 间（共 %d 间房，提前初始化 %d 间，%.2f ms）", lvno, nwp, nex, total, ninit, ms);
     { char o[200] = ""; int k = 0; for (int i = 0; i < g_mx.n && k < (int)sizeof o - 24; i++) k += snprintf(o + k, sizeof o - k, " %s%d@%d,%d", g_mx.art[i] == DM_MG_WP ? "传送点" : "区域", g_mx.art[i] == DM_MG_WP ? 0 : g_mx.art[i] - DM_MG_LVL, g_mx.x[i], g_mx.y[i]);
@@ -722,7 +723,7 @@ static void w_map_goal_step(void) {
     if (lv != g_mg.lv) { memset(&g_mg, 0, sizeof g_mg); g_mg.lv = lv; if (lv) { g_mg.lvno = *(uint32_t *)(lv + 0x1f8); g_mg.room = mg_wanted(g_mg.lvno) ? *(uint64_t *)(lv + 0x10) : 0; } }
     if (g_mg.room && ver >= 0) {
         uint64_t t0 = w_now_ns(); g_mg.frames++;
-        while (g_mg.room && w_now_ns() - t0 < 1500000) { uint64_t r = g_mg.room; if (!*(uint64_t *)(r + 0x58)) ((void (*)(int, uint64_t))(b + 0x52dcc0))(ver, r); mg_scan_room(lv, r); g_mg.rooms++; g_mg.room = *(uint64_t *)(r + 0x48); }
+        while (g_mg.room && w_now_ns() - t0 < 1500000) { uint64_t r = g_mg.room; if (!*(uint64_t *)(r + 0x58)) ((void (*)(int, uint64_t))(b + DA(0x52dcc0)))(ver, r); mg_scan_room(lv, r); g_mg.rooms++; g_mg.room = *(uint64_t *)(r + 0x48); }
         g_mg.ns += w_now_ns() - t0;
         if (!g_mg.room) { char o[160] = ""; int k = 0; for (int i = 0; i < g_mg.n; i++) k += snprintf(o + k, sizeof o - k, " %d@%d,%d", g_mg.art[i], g_mg.x[i], g_mg.y[i]);
             LOG("小地图终点：关卡 %u 扫了 %d 间房，分 %d 帧共 %.2f ms，终点 %d 个（图样号@格）%s", g_mg.lvno, g_mg.rooms, g_mg.frames, g_mg.ns / 1e6, g_mg.n, o); } }
@@ -730,7 +731,7 @@ static void w_map_goal_step(void) {
     // Publish: player world cell, player position on screen (feet, normalized), goals; the front end converts to the screen by the map geometry (dm_ui_map_geom)
     dm_map_goal_view v; memset(&v, 0, sizeof v);
     int nx = lv && g_mx.lv == lv ? g_mx.n : 0, ng = !g_mg.room ? g_mg.n : 0;
-    if (lv && ng + nx) { int px = 0, py = 0; w_unit_xy(pl, &px, &py); v.px = px; v.py = py; int W = 0, H = 0; dm_screen_real(&W, &H); uint64_t scene = *(uint64_t *)(b + 0x2e2a698); float f[2];
+    if (lv && ng + nx) { int px = 0, py = 0; w_unit_xy(pl, &px, &py); v.px = px; v.py = py; int W = 0, H = 0; dm_screen_real(&W, &H); uint64_t scene = *(uint64_t *)(b + DA(0x2e2a698)); float f[2];
         if (W > 0 && H > 0 && scene && w_project(b, scene, pl, f, 0)) { v.sx = f[0] / W; v.sy = f[1] / H; for (int i = 0; i < ng && v.n < DM_MAP_GOAL_MAX; i++, v.n++) { v.x[v.n] = g_mg.x[i]; v.y[v.n] = g_mg.y[i]; v.art[v.n] = g_mg.art[i]; }
             for (int i = 0; i < nx && v.n < DM_MAP_GOAL_MAX; i++, v.n++) { v.x[v.n] = g_mx.x[i]; v.y[v.n] = g_mx.y[i]; v.art[v.n] = g_mx.art[i]; } } }
     atomic_fetch_add(&g_mg_seq, 1); g_mg_pub = v; atomic_fetch_add(&g_mg_seq, 1);
@@ -776,15 +777,15 @@ static void w_cam_zoom(uint8_t *b) {
     int dm_cam_mode(void);
     static float orig = -1;
     const float want = dm_cam_zoom_want();
-    if (!(*(volatile uint8_t *)(b + 0x2d20948) & 1)) return;
-    float *z = (float *)(b + 0x2d129d0 + 0x1348);
+    if (!(*(volatile uint8_t *)(b + DA(0x2d20948)) & 1)) return;
+    float *z = (float *)(b + DA(0x2d129d0) + 0x1348);
     // 诊断：开面板时原版镜头横移（主程序 0x89c370：[0x2d47640] 为 1 / 2 时沿画面横向挪 0.0884 × 200 × u），画面线程的人物估计不知道这一挪；
     // 镜头开着时这个状态一变就记一笔，好对照 NVN cam 那边的偏离记录
     // Diagnostic: with a panel open the original camera moves sideways (main 0x89c370: [0x2d47640] 1 / 2 moves it 0.0884 * 200 * u across the picture),
     // which the render thread's character estimate does not know about; with the camera on, log each change of that state to compare with the NVN cam
     // drift lines
     static int panel = -1;
-    const int pv = *(volatile int *)(b + 0x2d47640);
+    const int pv = *(volatile int *)(b + DA(0x2d47640));
     if (pv != panel) { if (dm_cam_mode() > 0) LOG("镜头缩放：面板横移状态 %d → %d", panel, pv); panel = pv; }
     if (dm_cam_mode() > 0 && dm_cam_zoom_on()) {
         if (orig < 0) { orig = *z >= 1.0f && *z <= 2.25f ? *z : 1.2f; LOG("镜头缩放：开镜头，cameraZoomSetting %.2f → %.2f（原版画面放大，画的范围跟着变大）", orig, want); }
@@ -866,12 +867,12 @@ static void cw_sleep(uint8_t *b, uint64_t G, uint64_t room) {
         for (int t = 2; t <= 3; t++)
             for (uint64_t e = *(uint64_t *)(u + 0x148), nx; e; e = nx) {
                 nx = *(uint64_t *)(e + 0x38);
-                if (*(uint8_t *)e == t) ((void (*)(uint64_t, uint64_t))(b + 0x5eb010))(G, e); } } }
+                if (*(uint8_t *)e == t) ((void (*)(uint64_t, uint64_t))(b + DA(0x5eb010)))(G, e); } } }
 // 叫醒：同 0x633100 里房间第一个客户端加进来时，逐个怪物调 0x686b80(G, 怪, 0)
 // Wake up: as 0x633100 does when the first client joins a room, call 0x686b80(G, monster, 0) for each monster
 static void cw_wake(uint8_t *b, uint64_t G, uint64_t room) {
     for (uint64_t u = *(uint64_t *)(room + 0xa8); u; u = *(uint64_t *)(u + 0x160))
-        if (*(uint32_t *)u == 1) { ((void (*)(uint64_t, uint64_t, int))(b + 0x686b80))(G, u, 0); g_cw.woke++; } }
+        if (*(uint32_t *)u == 1) { ((void (*)(uint64_t, uint64_t, int))(b + DA(0x686b80)))(G, u, 0); g_cw.woke++; } }
 // 撤第 i 间：客户端在表里时 silent = 0 走原版 0x633300（撤单位、发 0x08），silent = 1 只摘表（0x5599a0）；再撤我们在服务端设的「看得见」
 // Remove room i: with the client on its list, silent = 0 goes through the original 0x633300 (removes the units, sends 0x08) and silent = 1 only takes it
 // off the list (0x5599a0); then clear the "in sight" we set on the server
@@ -880,11 +881,11 @@ static void cw_drop(uint8_t *b, int i, int silent) {
     if (g_cw.r[i].cli && G) {
         const uint64_t room = g_cw.r[i].room;
         if (*(uint64_t *)(g_cw.r[i].rex + 0x58) == room && cw_has_client(room, cl)) {
-            if (silent) ((void (*)(uint64_t, uint64_t))(b + 0x5599a0))(room, cl);
-            else ((cw_room_fn)(b + 0x633300))(G, room, cl); }
+            if (silent) ((void (*)(uint64_t, uint64_t))(b + DA(0x5599a0)))(room, cl);
+            else ((cw_room_fn)(b + DA(0x633300)))(G, room, cl); }
         else LOG("【红】远处房间：关卡 %u 的房间已不是记下的那间或表里没有客户端，跳过撤客户端", g_cw.r[i].lid); }
     if (G && cw_level_alive(g_cw.drlg, g_cw.r[i].lid))
-        ((cw_sight_fn)(b + 0x52d930))(*(uint8_t *)(G + 0x106), g_cw.drlg, g_cw.r[i].lid, g_cw.r[i].tx, g_cw.r[i].ty, 0);
+        ((cw_sight_fn)(b + DA(0x52d930)))(*(uint8_t *)(G + 0x106), g_cw.drlg, g_cw.r[i].lid, g_cw.r[i].tx, g_cw.r[i].ty, 0);
     g_cw.r[i] = g_cw.r[--g_cw.n]; }
 static void cw_release_all(uint8_t *b, int silent, const char *why) {
     const int n = g_cw.n;
@@ -902,7 +903,7 @@ void svc_wide_add(uint64_t *regs) {
         g_cw.r[i].xfer = 1; g_cw.r[i].cli = 0;
         if (ours) { g_cw.handed++; if (*(uint64_t *)(room + 0x70) <= 1) cw_wake(b, G, room); return; }
         break; }
-    ((cw_room_fn)(b + 0x633100))(G, room, cl); }
+    ((cw_room_fn)(b + DA(0x633100)))(G, room, cl); }
 // svc #0x92（0x5db9d4，客户端换房间里 bl 0x52daf0(数据版本, 旧关卡房间, 新关卡房间)；x21 = 客户端，x20 = 新活动房间）
 // svc #0x92 (0x5db9d4, bl 0x52daf0(data version, old level room, new level room) in the client room change; x21 = client, x20 = new active room)
 void svc_wide_room(uint64_t *regs) {
@@ -913,13 +914,13 @@ void svc_wide_room(uint64_t *regs) {
     if (cl == g_cw.cl && (!nroom || (g_cw.drlg && cw_drlg_of(nroom) != g_cw.drlg))) {
         cw_ground_suspend();
         if (g_cw.n) cw_release_all(b, 0, nroom ? "换到另一个地图生成器" : "离开房间（换幕）"); }
-    ((void (*)(int, uint64_t, uint64_t))(b + 0x52daf0))((int)regs[0], regs[1], regs[2]); }
+    ((void (*)(int, uint64_t, uint64_t))(b + DA(0x52daf0)))((int)regs[0], regs[1], regs[2]); }
 // svc #0x93（0x5db044 / 0x5db0a4，客户端离局里 bl 0x52daf0；x22 = 客户端）
 // svc #0x93 (0x5db044 / 0x5db0a4, bl 0x52daf0 when a client leaves the game; x22 = client)
 void svc_wide_leave(uint64_t *regs) {
     uint8_t *b = wb(); const uint64_t cl = regs[22];
     if (cl && cl == g_cw.cl) { cw_ground_suspend(); cw_release_all(b, 1, "离局"); g_cw.cl = 0; g_cw.drlg = 0; }
-    ((void (*)(int, uint64_t, uint64_t))(b + 0x52daf0))((int)regs[0], regs[1], regs[2]); }
+    ((void (*)(int, uint64_t, uint64_t))(b + DA(0x52daf0)))((int)regs[0], regs[1], regs[2]); }
 // 远处房间的地面：客户端画地面只走人物所在（客户端）房间的相邻表（活动房间 +0 指针、+0x40 个数），相邻那一圈以外的房间建好了也不画——
 // 远处黑块就是这样来的（2026-11-30 Redmi 实测：把远处房间接到这张表后面，黑块没了，上面站着的怪也有了地面）。这里每帧把我们持有、客户端那边也
 // 「看得见」的远处房间接在表尾：
@@ -953,7 +954,7 @@ void svc_wide_leave(uint64_t *regs) {
 // in, and the list holds only held rooms whose active room is still there (0x632cd0 reports an error and exits on an empty entry)
 void svc_wide_update(uint64_t *regs) {
     uint8_t *b = wb(); const uint64_t G = regs[0], cl = regs[2];
-    ((cw_room_fn)(b + 0x632cd0))(G, regs[1], cl);
+    ((cw_room_fn)(b + DA(0x632cd0)))(G, regs[1], cl);
     if (!g_cw.n || !cl || cl != g_cw.cl) return;
     static uint64_t arr[CW_MAX], stand_in[0xb8 / 8];
     int k = 0;
@@ -961,7 +962,7 @@ void svc_wide_update(uint64_t *regs) {
         if (g_cw.r[i].cli && g_cw.r[i].room && *(uint64_t *)(g_cw.r[i].rex + 0x58) == g_cw.r[i].room) arr[k++] = g_cw.r[i].room;
     if (!k) return;
     stand_in[0] = (uint64_t)(uintptr_t)arr; *(int32_t *)((uint8_t *)stand_in + 0x40) = k;
-    ((cw_room_fn)(b + 0x632cd0))(G, (uint64_t)(uintptr_t)stand_in, cl);
+    ((cw_room_fn)(b + DA(0x632cd0)))(G, (uint64_t)(uintptr_t)stand_in, cl);
     g_cw.passes++;
 }
 static struct {
@@ -972,12 +973,12 @@ static struct {
 } g_cg;
 static unsigned fr_mod16;
 static uint64_t cg_alloc(uint8_t *b, size_t bytes) {
-    ((void (*)(void))(b + 0xdfc05c))();
-    const uint64_t obj = (uint64_t)(uintptr_t)(b + 0x3115be8), vt = *(uint64_t *)obj;
+    ((void (*)(void))(b + DA(0xdfc05c)))();
+    const uint64_t obj = (uint64_t)(uintptr_t)(b + DA(0x3115be8)), vt = *(uint64_t *)obj;
     return ((uint64_t (*)(uint64_t, uint64_t, uint64_t))(uintptr_t)*(uint64_t *)(vt + 0x10))(obj, bytes, 8); }
 static void cg_free(uint8_t *b, uint64_t p) {
-    ((void (*)(void))(b + 0xdfc05c))();
-    const uint64_t obj = (uint64_t)(uintptr_t)(b + 0x3115be8), vt = *(uint64_t *)obj;
+    ((void (*)(void))(b + DA(0xdfc05c)))();
+    const uint64_t obj = (uint64_t)(uintptr_t)(b + DA(0x3115be8)), vt = *(uint64_t *)obj;
     ((void (*)(uint64_t, uint64_t))(uintptr_t)*(uint64_t *)(vt + 0x28))(obj, p); }
 // 表尾还是上一帧接的那些（游戏没重写过）就把个数改回本来那段
 // If the tail is still what was appended last frame (the game has not rewritten it), put the count back to the room's own part
@@ -1000,7 +1001,7 @@ static int cw_wide_env(void);
 static void w_cam_wide_ground(void) {
     int dm_cam_mode(void);
     uint8_t *b = wb(); if (!b) return;
-    const uint64_t cact = *(uint64_t *)(b + 0x2d20bd0), cdr = cact ? *(uint64_t *)(cact + 0x70) : 0;
+    const uint64_t cact = *(uint64_t *)(b + DA(0x2d20bd0)), cdr = cact ? *(uint64_t *)(cact + 0x70) : 0;
     // 地图生成器换了：旧的连同房间和数组由游戏整个放掉，只清记录
     // The map generator changed: the old one is freed by the game with its rooms and arrays; only the records are cleared
     if (cdr != g_cg.cdr) { memset(&g_cg, 0, sizeof g_cg); g_cg.cdr = cdr; }
@@ -1103,7 +1104,7 @@ static void w_cam_wide_step(void) {
         cat[k] = 's';
         const uint32_t rid = *(uint32_t *)(rlv + 0x1f8);
         const int32_t cx = *(int32_t *)(rex + 0x60) + *(int32_t *)(rex + 0x68) / 2, cy = *(int32_t *)(rex + 0x64) + *(int32_t *)(rex + 0x6c) / 2;
-        ((cw_sight_fn)(b + 0x52d660))(ver, drlg, rid, cx, cy, 0);
+        ((cw_sight_fn)(b + DA(0x52d660)))(ver, drlg, rid, cx, cy, 0);
         if (*(uint16_t *)(rex + 0x2a)) {
             g_cw.r[g_cw.n].rex = rex; g_cw.r[g_cw.n].room = 0; g_cw.r[g_cw.n].lid = rid; g_cw.r[g_cw.n].tx = cx; g_cw.r[g_cw.n].ty = cy;
             g_cw.r[g_cw.n].seen = fr; g_cw.r[g_cw.n].cli = 0; g_cw.r[g_cw.n].xfer = 0; g_cw.n++; set++; }
@@ -1116,7 +1117,7 @@ static void w_cam_wide_step(void) {
         const uint64_t rm = *(uint64_t *)(g_cw.r[i].rex + 0x58);
         if (!rm || !(*(uint32_t *)(rm + 0x54) & 1)) continue;
         if (cw_has_client(rm, cl)) { g_cw.r[i].xfer = 1; continue; }
-        ((cw_room_fn)(b + 0x633100))(G, rm, cl);
+        ((cw_room_fn)(b + DA(0x633100)))(G, rm, cl);
         cw_sleep(b, G, rm);
         g_cw.r[i].room = rm; g_cw.r[i].cli = 1; added++; }
     // 交给游戏的撤掉我们的「看得见」；镜头 1.5 秒没再看到的整间撤掉
@@ -1145,7 +1146,7 @@ static void w_cam_wide_step(void) {
           // 已持的房间在客户端那边：客户端地图生成器（main+0x2d20bd0 幕 +0x70）里同一格矩形的关卡房间，状态 +0x70、「看得见」计数 +0x2a、活动房间 +0x58
           // Held rooms on the client side: the level room with the same cell rectangle in the client's map generator (main+0x2d20bd0 act +0x70), its
           // status +0x70, "in sight" count +0x2a and active room +0x58
-          const uint64_t cact = *(uint64_t *)(b + 0x2d20bd0), cdr = cact ? *(uint64_t *)(cact + 0x70) : 0; L = 0; o[0] = 0;
+          const uint64_t cact = *(uint64_t *)(b + DA(0x2d20bd0)), cdr = cact ? *(uint64_t *)(cact + 0x70) : 0; L = 0; o[0] = 0;
           for (int i = 0; dg && cdr && i < g_cw.n; i++) {
               const int32_t rx = *(int32_t *)(g_cw.r[i].rex + 0x60), ry = *(int32_t *)(g_cw.r[i].rex + 0x64); uint64_t cr = 0; int cnt = 0;
               for (uint64_t l = *(uint64_t *)(cdr + 0x868); l && !cr && cnt < 16384; l = *(uint64_t *)(l + 0x1b8))
@@ -1166,7 +1167,7 @@ void dm_world_pump(void) {   // 取手柄处每帧调 | Called every frame at th
     w_mouse_cancel_pending();
 #endif
     { void dm_rift_client_pump(uint8_t *); DM_PROF(0, "w.rift_client", dm_rift_client_pump(wb())); }   // 秘境爬塔：认击杀（dm_rift.c） | rift tower climb: recognize kills (dm_rift.c)
-    { int nd = atomic_load(&g_dm_dur_sync_n); uint8_t *b0 = nd ? wb() : NULL; if (b0) { atomic_store(&g_dm_dur_sync_n, 0); for (int i = 0; i < nd && i < 16; i++) { uint64_t c = w_find(4, g_dm_dur_sync[i][0]); if (c) ((void (*)(uint64_t, int, int, int))(b0 + 0x5bc1f0))(c, 72, (int)g_dm_dur_sync[i][1], 0); } } }   // DM_TEST_DUR 的客户端一半（diag.c） | client half of DM_TEST_DUR (diag.c)
+    { int nd = atomic_load(&g_dm_dur_sync_n); uint8_t *b0 = nd ? wb() : NULL; if (b0) { atomic_store(&g_dm_dur_sync_n, 0); for (int i = 0; i < nd && i < 16; i++) { uint64_t c = w_find(4, g_dm_dur_sync[i][0]); if (c) ((void (*)(uint64_t, int, int, int))(b0 + DA(0x5bc1f0)))(c, 72, (int)g_dm_dur_sync[i][1], 0); } } }   // DM_TEST_DUR 的客户端一半（diag.c） | client half of DM_TEST_DUR (diag.c)
     DM_PROF(0, "w.test_seek", w_test_seek_step());
     w_test_xy_step();
     uint8_t *b = wb(); if (!b) return;
@@ -1180,7 +1181,7 @@ void dm_world_pump(void) {   // 取手柄处每帧调 | Called every frame at th
     { void dm_padmode_step(uint8_t *, uint64_t); DM_PROF(0, "w.padmode", dm_padmode_step(b, dm_guest_frame())); }   // 手柄 / 触屏布局切换（dm_padmode.c） | Controller / touch layout switching (dm_padmode.c)
     { void dm_beltauto_step(uint8_t *); DM_PROF(0, "w.beltauto", dm_beltauto_step(b)); }   // 开背包自动补腰带（dm_beltauto.c） | Auto-refill the belt when the inventory opens (dm_beltauto.c)
     { void dm_pouch_step(uint8_t *); DM_PROF(0, "w.pouch", dm_pouch_step(b)); }   // 百宝囊 / 存放（dm_pouch.c） | pouch / deposit (dm_pouch.c)
-    if (g_release_at && dm_guest_frame() >= g_release_at) { g_release_at = 0; uint64_t pl = w_player(); if (pl) { atomic_store(&g_dm_move_allow_until_ns, w_now_ns() + 500000000ull); ((int (*)(uint64_t, int, int, int, uint64_t))(b + 0x4ace20))(pl, 2, g_rel_x, g_rel_y, 0); } }
+    if (g_release_at && dm_guest_frame() >= g_release_at) { g_release_at = 0; uint64_t pl = w_player(); if (pl) { atomic_store(&g_dm_move_allow_until_ns, w_now_ns() + 500000000ull); ((int (*)(uint64_t, int, int, int, uint64_t))(b + DA(0x4ace20)))(pl, 2, g_rel_x, g_rel_y, 0); } }
     DM_PROF(0, "w.go", w_go_step());
     DM_PROF(0, "w.tile_retry", w_tile_retry_step());
     DM_PROF(0, "w.map_mark", w_map_mark_step());
@@ -1208,21 +1209,21 @@ void dm_world_pump(void) {   // 取手柄处每帧调 | Called every frame at th
       int kind = 0; if (e && !strncmp(e, "monster", 7)) { kind = 1; gt = 1; sscanf(e + 7, "@%d", &at); } else if (e && !strncmp(e, "exit", 4)) { kind = 2; gt = 5; sscanf(e + 4, "@%d", &at); }
       if (e && (kind || (sscanf(e, "%d:c%d@%d", &gt, &gi, &at) >= 2 ? (bycls = 1) : sscanf(e, "%d:%d@%d", &gt, &gi, &at) >= 2)) && dm_cur_tick() >= (uint32_t)at && w_player() && gt >= 0 && gt <= 5) { tgs[gk] = 1; uint64_t u = 0;
           if (kind) { uint64_t pl2 = w_player(); int px = 0, py = 0, x, y; long bd = -1; w_unit_xy(pl2, &px, &py);   // monster = 最近的敌对怪（可选中，游戏的交互类别是怪而不是 NPC）；exit = 最近的出口砖（类型 5） | monster = nearest hostile monster (selectable, and the game's interaction category is monster rather than NPC); exit = nearest exit tile (type 5)
-              for (int k = 0; k < 128; k++) for (uint64_t c = *(uint64_t *)(b + 0x2d603a0 + gt * 0x400 + k * 8); c; c = *(uint64_t *)(c + 0x158)) {
-                  if (!(((int (*)(uint64_t, int, int, int, int))(b + 0x464a70))(c, 0, 0, -1, -1) & 1) || !w_unit_xy(c, &x, &y)) continue;
-                  if (kind == 1) { int ct = ((int (*)(int, uint64_t, uint64_t))(b + 0x2f7b7c))(0x165, pl2, c); if (ct != 1 && ct != 0xa) continue; }   // 类别 1 = 普通怪（运行时读出：野外的怪都是 1；营地 NPC 是 5），0xa = 另一类可攻击目标 | Category 1 = ordinary monster (read at runtime: monsters in the wilderness are all 1; camp NPCs are 5), 0xa = another kind of attackable target
+              for (int k = 0; k < 128; k++) for (uint64_t c = *(uint64_t *)(b + DA(0x2d603a0) + gt * 0x400 + k * 8); c; c = *(uint64_t *)(c + 0x158)) {
+                  if (!(((int (*)(uint64_t, int, int, int, int))(b + DA(0x464a70)))(c, 0, 0, -1, -1) & 1) || !w_unit_xy(c, &x, &y)) continue;
+                  if (kind == 1) { int ct = ((int (*)(int, uint64_t, uint64_t))(b + DA(0x2f7b7c)))(0x165, pl2, c); if (ct != 1 && ct != 0xa) continue; }   // 类别 1 = 普通怪（运行时读出：野外的怪都是 1；营地 NPC 是 5），0xa = 另一类可攻击目标 | Category 1 = ordinary monster (read at runtime: monsters in the wilderness are all 1; camp NPCs are 5), 0xa = another kind of attackable target
                   long dd = (long)(x - px) * (x - px) + (long)(y - py) * (y - py); if (bd < 0 || dd < bd) { bd = dd; u = c; } }
-              if (!u) { int shown = 0; for (int k = 0; k < 128 && shown < 8; k++) for (uint64_t c = *(uint64_t *)(b + 0x2d603a0 + gt * 0x400 + k * 8); c && shown < 8; c = *(uint64_t *)(c + 0x158)) { int cx2 = 0, cy2 = 0; w_unit_xy(c, &cx2, &cy2); shown++;
-                  LOG("世界目标：  在场 类型 %d 类号 %u 模式 %u 可选 %d 类别 %d 距 (%d,%d)", gt, *(uint32_t *)(c + 4), *(uint32_t *)(c + 0xc), ((int (*)(uint64_t, int, int, int, int))(b + 0x464a70))(c, 0, 0, -1, -1) & 1, ((int (*)(int, uint64_t, uint64_t))(b + 0x2f7b7c))(0x165, pl2, c), cx2 - px, cy2 - py); } }
+              if (!u) { int shown = 0; for (int k = 0; k < 128 && shown < 8; k++) for (uint64_t c = *(uint64_t *)(b + DA(0x2d603a0) + gt * 0x400 + k * 8); c && shown < 8; c = *(uint64_t *)(c + 0x158)) { int cx2 = 0, cy2 = 0; w_unit_xy(c, &cx2, &cy2); shown++;
+                  LOG("世界目标：  在场 类型 %d 类号 %u 模式 %u 可选 %d 类别 %d 距 (%d,%d)", gt, *(uint32_t *)(c + 4), *(uint32_t *)(c + 0xc), ((int (*)(uint64_t, int, int, int, int))(b + DA(0x464a70)))(c, 0, 0, -1, -1) & 1, ((int (*)(int, uint64_t, uint64_t))(b + DA(0x2f7b7c)))(0x165, pl2, c), cx2 - px, cy2 - py); } }
               if (u) { w_go(u); if (kind == 1) g_go.stop_at = 5; else if (nearonly) g_go.stop_at = nearonly; } LOG("世界目标：%s %s → %s", gn[gk], e, u ? "已发" : "没找到（附近已载入的房间里没有）"); if (u) LOG("世界目标：%s 目标 类型 %u 类号 %u id %u", gn[gk], *(uint32_t *)u, *(uint32_t *)(u + 4), *(uint32_t *)(u + 8)); continue; }
           if (!bycls) u = w_find((uint32_t)gt, (uint32_t)gi);
           else { int px = 0, py = 0, x, y; long bd = -1; w_unit_xy(w_player(), &px, &py);
-              for (int k = 0; k < 128; k++) for (uint64_t c = *(uint64_t *)(b + 0x2d603a0 + gt * 0x400 + k * 8); c; c = *(uint64_t *)(c + 0x158)) if (*(uint32_t *)(c + 4) == (uint32_t)gi && w_unit_xy(c, &x, &y)) { long dd = (long)(x - px) * (x - px) + (long)(y - py) * (y - py); if (bd < 0 || dd < bd) { bd = dd; u = c; } } }
+              for (int k = 0; k < 128; k++) for (uint64_t c = *(uint64_t *)(b + DA(0x2d603a0) + gt * 0x400 + k * 8); c; c = *(uint64_t *)(c + 0x158)) if (*(uint32_t *)(c + 4) == (uint32_t)gi && w_unit_xy(c, &x, &y)) { long dd = (long)(x - px) * (x - px) + (long)(y - py) * (y - py); if (bd < 0 || dd < bd) { bd = dd; u = c; } } }
           if (u) { w_go(u); if (nearonly) g_go.stop_at = nearonly; } LOG("世界目标：DM_TEST_WORLD_GO %s → %s", e, u ? "已发" : "没找到"); if (u) LOG("世界目标：DM_TEST_WORLD_GO 目标 类型 %u 类号 %u id %u", *(uint32_t *)u, *(uint32_t *)(u + 4), *(uint32_t *)(u + 8)); } }
     w_tap_step(b);
 #if TARGET_OS_OSX
     { uint64_t dm_stick_last_ns(void); uint64_t v = dm_stick_last_ns(); if (v != g_gnd_stick_seen) { g_gnd_stick_seen = v; g_gnd_stick_at = w_now_ns(); } }
     w_walk_step(b);
 #endif
-    { uint64_t pl = w_player(); atomic_store(&g_has_target, pl && ((uint64_t (*)(uint64_t, uint32_t))(b + 0x2f7a0c))(((uint64_t (*)(void))(b + 0x2acecc))(), *(uint32_t *)(b + 0x2d20e4c)) != 0); }
+    { uint64_t pl = w_player(); atomic_store(&g_has_target, pl && ((uint64_t (*)(uint64_t, uint32_t))(b + DA(0x2f7a0c)))(((uint64_t (*)(void))(b + DA(0x2acecc)))(), *(uint32_t *)(b + DA(0x2d20e4c))) != 0); }
 }

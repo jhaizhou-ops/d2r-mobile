@@ -5,6 +5,7 @@
 // Layout follows the public Horizon ABI: PosixTime = int64 seconds; CalendarTime = {s16 year, s8 month/day/hour/minute/second};
 // CalendarAdditionalInfo = {u32 day of week, u32 day of year, char time zone name[8], u32 DST, s32 UTC offset in seconds}.
 #include "hle.h"
+#include "dm_port.h"
 #include <stdatomic.h>
 #include <time.h>
 
@@ -34,8 +35,8 @@ HLE_FORCE("time", "按返回点认出建局种子那一处（DM_FIXED_TIME）；
         module_t *ms = NULL, *mm = NULL;
         for (int i = 0; i < g_nmod; i++) { if (!strcmp(g_mod[i].name, "sdk")) ms = &g_mod[i]; if (!strcmp(g_mod[i].name, "main")) mm = &g_mod[i]; }
         void *f = ms ? module_sym(ms, "time") : NULL; if (!f) die("SDK 里找不到 time");
-        uint32_t w = mm ? *(uint32_t *)(mm->base + 0x3509a0) : 0;
-        if ((w & 0xfc000000) == 0x94000000) seed_ret = (uint64_t)mm->base + 0x3509a4;               // bl time（构建 db0507f3…；改写器会改跳转目标，只认 bl 本身） | bl time (build db0507f3…; the rewriter changes the branch target, so only the bl itself is matched)
+        uint32_t w = mm ? *(uint32_t *)(mm->base + DA(0x3509a0)) : 0;
+        if ((w & 0xfc000000) == 0x94000000) seed_ret = (uint64_t)mm->base + DA(0x3509a4);               // bl time（构建 db0507f3…；改写器会改跳转目标，只认 bl 本身） | bl time (build db0507f3…; the rewriter changes the branch target, so only the bl itself is matched)
         else if (fixed_time() >= 0) LOG("【红】DM_FIXED_TIME：main 0x3509a0 不是预期的 bl time（%#x），建局 time() 未固定", w);
         sdk_time = (int64_t (*)(int64_t *))f;
     }
@@ -70,9 +71,9 @@ static int tz_site(uint64_t lr) {   // 只在强制期间才判，每次读返�
     static _Atomic uint64_t base; uint64_t b = atomic_load(&base);
     if (!b) { for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) b = (uint64_t)g_mod[i].base; atomic_store(&base, b); }
     if (!b || lr < b) return 0;
-    uint64_t off = lr - b; if (off > 0x58f1e0 && off < 0x591440) return 1;
+    uint64_t off = lr - b; if (off > DA(0x58f1e0) && off < DA(0x591440)) return 1;
     for (int k = 0; k < 8; k++) { uint32_t w = *(const uint32_t *)(uintptr_t)(lr + 4 * k);
-        if ((w & 0xfc000000) == 0x94000000) { int64_t imm = w & 0x3ffffff; if (imm & 0x2000000) imm -= 1 << 26; if (off + 4 * k + imm * 4 == 0x58f310) return 1; } }
+        if ((w & 0xfc000000) == 0x94000000) { int64_t imm = w & 0x3ffffff; if (imm & 0x2000000) imm -= 1 << 26; if (off + 4 * k + imm * 4 == DA(0x58f310)) return 1; } }
     return 0;
 }
 HLE_FORCE("_ZN2nn4time23StandardUserSystemClock3nowEv", "用户时钟 → 宿主 time()；首领连战强制地带时恐怖地带那几处另返回", int64_t, h_time_now, void) {

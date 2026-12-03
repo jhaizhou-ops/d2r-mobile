@@ -236,6 +236,14 @@ for ln in open(MAP + '.conflicts.tsv'):
     c = ln.rstrip('\n').split('\t')
     if len(c) > 1 and not ln.startswith('#') and not ln.startswith('dm_') and c[0] in pc_of: pc_of[c[0]] = c[1]
 
+def main_at(mi, o, key):
+    """映射表登记的是 1.0.34 的偏移；别的版本（1.0.35 起 rodata 整体后移）按控制段哈希 = 键在映像里重新找
+    | the table records 1.0.34 offsets; for other versions find the control segment whose hash equals the key"""
+    if hashlib.sha256(mi[o:o + 0x880]).hexdigest()[:16] == key: return o
+    hits = [m.start() for m in re.finditer(re.escape(bytes.fromhex('34127698')), mi) if hashlib.sha256(mi[m.start():m.start() + 0x880]).hexdigest()[:16] == key]
+    if len(hits) != 1: sys.exit(f'【红】main 映像里找到控制段哈希 {key} 的位置 {len(hits)} 处（要 1 处；MAIN={MAIN}）')
+    return hits[0]
+
 def main_rec(mi, o):
     """内嵌着色器 → 与包内记录同布局的字节：包内记录 +0x38 起是代码区（0x30 头 + SPH + 指令，标记 78563412），紧接控制段（34127698）；
     内嵌的代码区紧贴在控制段之前（核对 5 个：代码区长 0x100–0x300、c1 均为空，与同名包内记录布局一致）
@@ -429,7 +437,7 @@ for key in keys:
             try: import nsoimg
             except ImportError as e: sys.exit(f'【红】解 main NSO 要 lz4（{e}）：用 $DM_ROOT/build/cache/dm/venv/bin/python 跑')
             packs['main'] = nsoimg.load(MAIN)
-        rec = main_rec(packs['main'], k)
+        rec = main_rec(packs['main'], main_at(packs['main'], k, key))
         if hashlib.sha256(rec[rec.find(bytes.fromhex('34127698')):][:0x880]).hexdigest()[:16] != key: sys.exit(f'【红】{name} 控制段哈希与映射表键 {key} 不符（MAIN={MAIN}）')
     else:
         if name not in packs: packs[name] = records(open(os.path.join(dm_dir, name), 'rb').read())

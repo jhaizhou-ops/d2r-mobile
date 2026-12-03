@@ -20,7 +20,7 @@ English: [ANDROID.md](ANDROID.md)
 
 ## 你需要准备的
 
-- 你自己购买的游戏的文件：Switch 版 1.0.34.0（对应 PC 版 3.3.94012）的 `ExeFS` 与 `RomFS`，见 [GAME_FILES.zh-CN.md](GAME_FILES.zh-CN.md)
+- 你自己购买的游戏的文件：Switch 版 1.0.34.0 或 1.0.35.0的 `ExeFS` 与 `RomFS`，见 [GAME_FILES.zh-CN.md](GAME_FILES.zh-CN.md)
 - 这个仓库的源码，**与 APK 是同一个发布版本**（App 会核对，不一致会直说）
 - Python 3.9 以上，以及这几个包：`python3 -m pip install pillow numpy lz4 capstone`（DEPENDENCIES.md 里的 `unicorn` 只给开发者核对改写代码用，做导入包用不到）
 - .NET SDK（编着色器翻译工具）：<https://dotnet.microsoft.com/download>。**Windows 和 Apple 芯片的 Mac 上可以不装**：从**同一个**发布版本再下载 `D2RMobile-shell-build-input.zip`，用 `--shell` 交给工具（见第一步），它就改用里面预编的翻译工具。

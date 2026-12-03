@@ -37,6 +37,7 @@
 // switching above nor the switch touches it; picking no filter brings automatic switching back. Our four are still rewritten on every launch, so copy one
 // under your own name before editing it.
 #include "dm.h"
+#include "dm_port.h"
 #include "dm_custom.h"
 #include <dirent.h>
 #include <stdatomic.h>
@@ -96,10 +97,10 @@ static int ours(const char *cur, uint64_t len) {
 uint64_t dm_guest_frame(void);
 void dm_lootfilter_pump(uint8_t *b, uint64_t pl) {
     static uint64_t next; uint64_t fr = dm_guest_frame(); if (!pl || fr < next) return; next = fr + 30;
-    uint64_t F = (uint64_t)(uintptr_t)(b + 0x2d58520); if (!*(uint64_t *)(F + 0x10)) return;   // 还没有载入任何配置 | no profile loaded yet
+    uint64_t F = (uint64_t)(uintptr_t)(b + DA(0x2d58520)); if (!*(uint64_t *)(F + 0x10)) return;   // 还没有载入任何配置 | no profile loaded yet
     uint64_t inv = *(uint64_t *)(pl + 0x90), it = inv && *(uint32_t *)inv == 0x01020304 ? *(uint64_t *)(inv + 0x10) : 0; int bow = 0;   // 身上装备着的（方式 1，含副手那套）有没有弓 / 弩 | is there a bow / crossbow among equipped items (mode 1, including the off-hand set)
     for (int k = 0; it && k < 512 && !bow; k++) { uint64_t d = *(uint64_t *)(it + 0x10); if (!d) break;
-        if (*(uint32_t *)(it + 0xc) == 1 && ((int (*)(uint64_t, int))(b + 0x574bc0))(it, T_MISSILE)) bow = 1;
+        if (*(uint32_t *)(it + 0xc) == 1 && ((int (*)(uint64_t, int))(b + DA(0x574bc0)))(it, T_MISSILE)) bow = 1;
         it = *(uint64_t *)(d + 0xb0); }
     if (getenv("DM_TEST_LOOT_BOW")) bow = 1;   // 测试开关：当作身上有弓弩（验「不藏箭矢」那两份规则） | test switch: act as if a bow / crossbow is equipped (to verify the two "do not hide arrows" rule sets)
     int diff = -1; const char *w = want(bow, &diff); size_t wl = strlen(w);
@@ -119,15 +120,15 @@ void dm_lootfilter_pump(uint8_t *b, uint64_t pl) {
 }
 // 这件地上的物品是不是被原版过滤器藏着（客户端物品单位；主线程调）。我们自己的自动拾取据此跳过：屏上没名字的东西不该被悄悄捡进背包
 // Is this ground item hidden by the game's filter (client item unit; called on the main thread). Our own auto-pickup skips on this: something with no name on screen should not be silently picked into the inventory
-int dm_lootfilter_hidden(uint8_t *b, uint64_t item) { return item && !(((int (*)(uint64_t, uint64_t))(b + 0x37f3d4))((uint64_t)(uintptr_t)(b + 0x2d58520), item) & 1); }
+int dm_lootfilter_hidden(uint8_t *b, uint64_t item) { return item && !(((int (*)(uint64_t, uint64_t))(b + DA(0x37f3d4)))((uint64_t)(uintptr_t)(b + DA(0x2d58520)), item) & 1); }
 // 测试开关 DM_TEST_LOOTDUMP=<帧>（验规则用）：到这一帧把客户端地上的每件物品列一遍——物品码、稀有度（物品数据 +0）、被藏 / 可见（原版判定的结果）。主线程调
 // Test switch DM_TEST_LOOTDUMP=<frame> (for verifying rules): at that frame list every item on the ground on the client: item code, rarity (item data +0), hidden / visible (the result of the game's check). Called on the main thread
 uint64_t dm_guest_frame(void);
 void dm_lootfilter_test_dump(uint8_t *b) {
     static long at = -1; if (at < 0) { const char *e = getenv("DM_TEST_LOOTDUMP"); at = e ? atol(e) : 0; } if (at <= 0 || dm_guest_frame() < (uint64_t)at) return; at = 0;
     int n = 0, hid = 0;
-    for (int k = 0; k < 128; k++) for (uint64_t it = *(uint64_t *)(b + 0x2d603a0 + 4 * 0x400 + k * 8); it; it = *(uint64_t *)(it + 0x158)) {
-        if (*(uint32_t *)(it + 0xc) != 3) continue; uint64_t d = *(uint64_t *)(it + 0x10); uint32_t code = ((uint32_t (*)(uint64_t))(b + 0x570260))(it); int h = dm_lootfilter_hidden(b, it); n++; hid += h;
+    for (int k = 0; k < 128; k++) for (uint64_t it = *(uint64_t *)(b + DA(0x2d603a0) + 4 * 0x400 + k * 8); it; it = *(uint64_t *)(it + 0x158)) {
+        if (*(uint32_t *)(it + 0xc) != 3) continue; uint64_t d = *(uint64_t *)(it + 0x10); uint32_t code = ((uint32_t (*)(uint64_t))(b + DA(0x570260)))(it); int h = dm_lootfilter_hidden(b, it); n++; hid += h;
         LOG("掉落过滤读数：%.3s 稀有度 %u 标志 %#x → %s", (const char *)&code, d ? *(uint32_t *)d : 0, d ? *(uint32_t *)(d + 0x18) : 0, h ? "藏" : "显示"); }
     LOG("掉落过滤读数：地上 %d 件，其中藏 %d 件", n, hid);
 }

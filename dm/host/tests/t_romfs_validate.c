@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/stat.h>
 static int check(int ok, const char *s) { if (!ok) fprintf(stderr, "失败：%s\n", s); return ok; }
 int main(void) {
     const char *src = getenv("DM_ROMFS"); if (!src) src = getenv("HOME");
@@ -30,10 +31,12 @@ int main(void) {
         snprintf(cmd, sizeof cmd, "rm '%s/04-00000002.data' && head -c 1000000 '%s/data/04-00000002.data' > '%s/04-00000002.data'", r2, src, r2); if (system(cmd)) return 1;
         if (!check(!dm_romfs_validate(r2, why, sizeof why) && strstr(why, "还没拷完"), "拷到一半的档案被拒")) { fprintf(stderr, "%s\n", why); return 1; }
         int bad = dm_romfs_report(r2, rep, sizeof rep);
-        if (!check(bad == 1 && strstr(rep, "已有 17 / 18") && strstr(rep, "没拷完：04-00000002.data（1 MB / 9 MB）"), "完整清单：没拷完的单列，带现有 / 应有（1000000 字节 = 1 MB、8915855 字节 = 9 MB，按 1048576 折算取整）")) { fprintf(stderr, "%s\n", rep); return 1; }
-        snprintf(cmd, sizeof cmd, "printf 'size 8915855\\n1000000 7915855\\n' > '%s/04-00000002.data.holes'", r2); if (system(cmd)) return 1;
+        if (!check(bad == 1 && strstr(rep, "已有 17 / 18") && strstr(rep, "没拷完：04-00000002.data（1 MB / 9 MB）"), "完整清单：没拷完的单列，带现有 / 应有（1000000 字节 = 1 MB、约 8.9 MB 的原长 = 9 MB，按 1048576 折算取整）")) { fprintf(stderr, "%s\n", rep); return 1; }
+        char ap[1200]; struct stat as; snprintf(ap, sizeof ap, "%s/data/04-00000002.data", src); if (stat(ap, &as)) return 1;   // 档案原长按手上这一版取（1.0.34 = 8915855，1.0.35 = 8915612） | original length from the version at hand
+        long long asz = (long long)as.st_size;
+        snprintf(cmd, sizeof cmd, "printf 'size %lld\\n1000000 %lld\\n' > '%s/04-00000002.data.holes'", asz, asz - 1000000, r2); if (system(cmd)) return 1;
         if (!check(dm_romfs_validate(r2, why, sizeof why), "剔零档案（前 1000000 字节 + 区段表）合格")) { fprintf(stderr, "%s\n", why); return 1; }
-        snprintf(cmd, sizeof cmd, "printf 'size 8915855\\n1000000 100\\n' > '%s/04-00000002.data.holes'", r2); if (system(cmd)) return 1;
+        snprintf(cmd, sizeof cmd, "printf 'size %lld\\n1000000 100\\n' > '%s/04-00000002.data.holes'", asz, r2); if (system(cmd)) return 1;
         if (!check(!dm_romfs_validate(r2, why, sizeof why) && strstr(why, "还没拷完"), "区段表与实际长度对不上被拒")) { fprintf(stderr, "%s\n", why); return 1; }
         snprintf(cmd, sizeof cmd, "rm -rf '%s'", r2); system(cmd);
     }

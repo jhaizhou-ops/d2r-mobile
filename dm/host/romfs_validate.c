@@ -37,11 +37,19 @@ static const char *need[] = {
 // for this build (which also tells whether the resources are of this version); for a zero-stripped archive with a ".holes" extent table
 // (hle_fs.c), size = original byte count minus the lengths of the zero-filled ranges in the table, and the size on the table's first line must equal the
 // original byte count.
-static const long long size[] = {
-    1073741824, 1073741821, 1026342790, 3664822, 391990840, 3794407,
+// 每个已适配版本一套：[0] 1.0.34.0，[1] 1.0.35.0（9 个档案的字节数不同）。核对时选对上文件最多的那一套，18 个须全属同一套（混了版本照样报缺 / 不全）
+// One set per supported version: [0] 1.0.34.0, [1] 1.0.35.0 (9 archives differ in size). The set matching the most files is used, and all 18 must belong
+// to it (mixed versions are reported as missing / incomplete like any other mismatch)
+static const long long sizes[][18] = {
+   {1073741824, 1073741821, 1026342790, 3664822, 391990840, 3794407,
     344377972, 37189352, 368762692, 23206186, 251620752, 55071917,
-    118831405, 8915855, 478931036, 92048235, 204495617, 4496514};
+    118831405, 8915855, 478931036, 92048235, 204495617, 4496514},
+   {1073741824, 1073741821, 1026342790, 3664822, 392518366, 3794559,
+    344377972, 37205060, 368762692, 23213783, 251620752, 55071907,
+    118831405, 8915612, 478931036, 92085048, 204495617, 4496514}};
 #define NEED_N (sizeof need / sizeof *need)
+#define NSETS (int)(sizeof sizes / sizeof *sizes)
+static const long long *size = sizes[0];   // 当前选用的那一套（pick_set 设） | the set in use (set by pick_set)
 // 第 i 个必需文件此刻的状态：0 齐了，1 没有，2 字节数不对（have / want 写出现有与应有），3 区段表不对。dir = 直接放着档案文件的那个目录
 // Current state of the i-th required file: 0 complete, 1 missing, 2 wrong byte count (have / want receive the actual and expected sizes), 3 wrong extent
 // table. dir = the directory that directly contains the archive files
@@ -53,11 +61,16 @@ static int need_state(const char *dir, size_t i, long long *have, long long *wan
         while (fscanf(hf, "%lld %lld", &o, &l) == 2) *want -= l; fclose(hf); }
     *have = (long long)st.st_size; return *have == *want ? 0 : 2;
 }
+static void pick_set(const char *dir) {   // 选对上文件最多的那一套 | pick the set matching the most files
+    int best = -1, bi = 0;
+    for (int k = 0; k < NSETS; k++) { size = sizes[k]; int n = 0; long long h, w; for (size_t i = 0; i < NEED_N; i++) n += need_state(dir, i, &h, &w) == 0; if (n > best) { best = n; bi = k; } }
+    size = sizes[bi];
+}
 static void human(long long b, char *o, size_t n) { if (b < 1000000) snprintf(o, n, dm_ui("dmRvBytes"), b); else if (b < 1000000000) snprintf(o, n, "%.0f MB", b / 1048576.0); else snprintf(o, n, "%.2f GB", b / 1073741824.0); }
 // 给玩家看的完整清单（资源界面用）：已有几个 / 共几个，缺的、没拷完的逐个列出（带应有大小），不是只报第一个。返回缺 / 不全的个数
 // The full list shown to the player (for the resources screen): how many present / how many in total, with each missing or incompletely copied file listed one by one (with its expected size), not just the first one. Returns the number missing / incomplete
 int dm_romfs_report(const char *dir, char *out, size_t out_n) {
-    int bad = 0, ok = 0; char miss[1200] = "", part[800] = ""; long long have, want;
+    int bad = 0, ok = 0; char miss[1200] = "", part[800] = ""; long long have, want; pick_set(dir);
     for (size_t i = 0; i < NEED_N; i++) { int st = need_state(dir, i, &have, &want); char a[40], b[40]; human(want, a, sizeof a); human(have, b, sizeof b);
         if (!st) { ok++; continue; } bad++;
         if (st == 1) { if (strlen(miss) < sizeof miss - 80) snprintf(miss + strlen(miss), sizeof miss - strlen(miss), dm_ui("dmRvItem"), *miss ? dm_ui("dmRvSep") : "", need[i], a); }
@@ -67,11 +80,12 @@ int dm_romfs_report(const char *dir, char *out, size_t out_n) {
     return bad;
 }
 int dm_romfs_validate(const char *dir, char *why, size_t why_n) {
+    pick_set(dir);
     for (size_t i = 0; i < NEED_N; i++) { long long have, want; int st = need_state(dir, i, &have, &want);
         if (st == 1) { snprintf(why, why_n, dm_ui("dmRvNoFile"), need[i]); return 0; }
         if (st == 3) { snprintf(why, why_n, dm_ui("dmRvHoles"), need[i]); return 0; }
         if (st == 2) { snprintf(why, why_n, dm_ui("dmRvShort"), need[i], have, want); return 0; }
     }
-    snprintf(why, why_n, "档案 %d 个齐、字节数对；目录里共 %d 个文件", (int)NEED_N, count_files(dir));   // 通过时 why 供启动日志记一行 | On success, why gives the startup log one line to record
+    snprintf(why, why_n, "档案 %d 个齐、字节数对（%s）；目录里共 %d 个文件", (int)NEED_N, size == sizes[0] ? "1.0.34.0" : "1.0.35.0", count_files(dir));   // 通过时 why 供启动日志记一行 | On success, why gives the startup log one line to record
     return 1;
 }

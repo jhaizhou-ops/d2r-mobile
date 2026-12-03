@@ -1,4 +1,5 @@
 #include "dm_elysium.h"
+#include "dm_port.h"
 #include "dm_cursor.h"
 #include "dm_custom.h"
 #include "dm.h"
@@ -28,8 +29,8 @@ int dm_lat_on(void) { static int on = -1; if (on < 0) on = getenv("DM_LAT_LOG") 
 void dm_cursor_set(int x, int y) {
     module_t *m = main_module();
     if (!m) { fprintf(stderr, "dm_cursor_set：没有 main 模块\n"); return; }
-    *(int32_t *)(m->base + 0x2d128f8) = x;
-    *(int32_t *)(m->base + 0x2d128fc) = y;
+    *(int32_t *)(m->base + DA(0x2d128f8)) = x;
+    *(int32_t *)(m->base + DA(0x2d128fc)) = y;
 }
 
 static _Atomic uint64_t g_req;   // 位 63 = 有效；低 32 位 = 归一化 x、y（各 16 位，×65535） | Bit 63 = valid; low 32 bits = normalized x, y (16 bits each, ×65535)
@@ -105,7 +106,7 @@ void dm_ui_gen_bump(int why) { uint32_t g = atomic_fetch_add(&g_ui_gen, 1) + 1; 
         case DM_UIGEN_LANG: LOG("界面代号 → %u（切语言）", g); break; case DM_UIGEN_ROOT: LOG("界面代号 → %u（界面根换了）", g); break; default: LOG("界面代号 → %u（有顶层面板被卸掉）", g); } }
 static void ui_gen_scan(void) {   // 游戏主线程：顶层面板集合里少了谁 → 加 1 | Game main thread: a panel missing from the top-level panel set → increment by 1
     static uint64_t fr0 = UINT64_MAX, prev[256], root0; static int np; uint64_t fr = dm_guest_frame(); if (fr == fr0) return; fr0 = fr;
-    module_t *m = main_module(); uint64_t root = 0; if (m) memcpy(&root, m->base + 0x2f05458, 8);
+    module_t *m = main_module(); uint64_t root = 0; if (m) memcpy(&root, m->base + DA(0x2f05458), 8);
     uint64_t ch = root ? *(uint64_t *)(root + 0x58) : 0, n = root ? *(uint64_t *)(root + 0x60) : 0; if (n > 256) n = 0;
     int gone = root != root0 && root0; for (int i = 0; i < np && !gone; i++) { int k = 0; while (k < (int)n && *(uint64_t *)(ch + 8 * k) != prev[i]) k++; gone = k == (int)n; }
     if (gone) dm_ui_gen_bump(root != root0 ? DM_UIGEN_ROOT : DM_UIGEN_PANEL_GONE);
@@ -113,7 +114,7 @@ static void ui_gen_scan(void) {   // 游戏主线程：顶层面板集合里少�
 }
 uint32_t dm_ui_gen(void) { ui_gen_scan(); return atomic_load(&g_ui_gen); }   // 只许游戏主线程调（顺带做本帧的顶层面板核对） | Game main thread only (also performs this frame's top-level panel check)
 static int ui_has(uint64_t w, uint64_t want, int dep);
-static int ui_alive(uint64_t w) { module_t *m = main_module(); uint64_t root = 0; if (m) memcpy(&root, m->base + 0x2f05458, 8); return w && root && ui_has(root, w, 0); }
+static int ui_alive(uint64_t w) { module_t *m = main_module(); uint64_t root = 0; if (m) memcpy(&root, m->base + DA(0x2f05458), 8); return w && root && ui_has(root, w, 0); }
 // 不在树上时只给 0、不清 w：游戏重载布局时会把面板（AutoMap 等）先从根上摘下、再挂回同一个对象，摘下的那几帧不在树上但没被释放；
 // 清掉的话挂回来就成了「新控件」——挪位表因此忘了小地图已挪过，又挪一遍（回归 ipadfull top 局小地图被推出屏外）
 // When not in the tree, only return 0 without clearing w: when the game reloads the layout it first detaches panels (AutoMap etc.) from the root and then reattaches the same object; during those frames they are not in the tree but not freed;
@@ -125,7 +126,7 @@ static int free_walk(uint64_t w, int dep, uint64_t base) {
     if (!w || dep > 14 || !*(uint8_t *)(w + 0x50)) return 0;
     const char *nm = (const char *)*(uint64_t *)(w + 8);
     if (dep == 1 && nm && (!strncmp(nm, "HUD", 3) || panel_skip(nm))) return 0;
-    if ((nm && (item_name(nm) || !strncmp(nm, "SkillButton", 11))) || *(uint64_t *)w == base + 0x20c7d68) return 1;
+    if ((nm && (item_name(nm) || !strncmp(nm, "SkillButton", 11))) || *(uint64_t *)w == base + DA(0x20c7d68)) return 1;
     uint64_t ch = *(uint64_t *)(w + 0x58), n = *(uint64_t *)(w + 0x60); if (!ch || n > 256) return 0;
     for (uint64_t i = 0; i < n; i++) if (free_walk(*(uint64_t *)(ch + 8 * i), dep + 1, base)) return 1;
     return 0;
@@ -156,7 +157,7 @@ static int free_cursor_page(module_t *m) {
     // while a modal is open, controller input belongs to it -- pushing the stick in the quantity box = increasing / decreasing the number (the number goes up by itself).
     // Previously only 'the topmost panel' was checked for an item area; at the instant after identify / buy / sell when the save indicator in the corner (SaveIndicatorPanel) happened to be topmost,
     // it was classified as having no free cursor and the confirm button for picking up an item was held back (reproduced 2/2 on a real device); the same goes for the mercenary portrait bar HireablesPanel. Now only truly modal panels count
-    uint64_t root = 0; memcpy(&root, m->base + 0x2f05458, 8); int was = yes; at = fr; yes = 0; const char *mn = "";
+    uint64_t root = 0; memcpy(&root, m->base + DA(0x2f05458), 8); int was = yes; at = fr; yes = 0; const char *mn = "";
     if (root && free_walk(root, 0, (uint64_t)m->base)) { uint64_t dp;
         if (modal_any(root, 1, &mn)) yes = 0;
         else if ((dp = ui_find(root, "NpcDialogPanel", 0)) && *(uint8_t *)(dp + 0x50) && has_visible_leaf(dp, 1)) { yes = 0; mn = "NpcDialogPanel"; }
@@ -179,7 +180,7 @@ int dm_ui_mouse_hover_now(float nx, float ny) {
     module_t *m = main_module();
     uint64_t waiting = atomic_load(&g_a_wait);
     if (!m || dm_hud_held() || dm_cursor_pending() || (waiting && now_ns() - waiting < 300000000ull) || !free_cursor_page(m)) return 0;
-    int w = *(int32_t *)(m->base + 0x211da38), h = *(int32_t *)(m->base + 0x211da3c);
+    int w = *(int32_t *)(m->base + DA(0x211da38)), h = *(int32_t *)(m->base + DA(0x211da3c));
     if (w <= 0 || h <= 0) return 0;
     int x, y;
     if (!(nx >= 0 && nx <= 1 && ny >= 0 && ny <= 1)) { x = w * 2 / 100; y = h / 2; }
@@ -215,7 +216,7 @@ static int g_pick_beltable = 1;   // 最近一次拿起的那件能不能放腰�
 static uint64_t ui_find(uint64_t w, const char *name, int deep);
 static int belt_row_block(module_t *m, int x, int y) {
     if (g_pick_beltable) return 0; dm_hud_info hi; dm_hud_get(&hi); if (!hi.valid || !hi.holding) return 0;
-    uint64_t root = 0; memcpy(&root, m->base + 0x2f05458, 8); uint64_t pn = root ? ui_find(root, "PlayerInventoryExpansionLayout", 1) : 0, b = pn && *(uint8_t *)(pn + 0x50) ? ui_find(pn, "Belt", 1) : 0;
+    uint64_t root = 0; memcpy(&root, m->base + DA(0x2f05458), 8); uint64_t pn = root ? ui_find(root, "PlayerInventoryExpansionLayout", 1) : 0, b = pn && *(uint8_t *)(pn + 0x50) ? ui_find(pn, "Belt", 1) : 0;
     if (!b || !*(uint8_t *)(b + 0x50)) return 0;
     uint64_t xy = (uint64_t)(uint32_t)x | ((uint64_t)(uint32_t)y << 32), ch = *(uint64_t *)(pn + 0x58), n = *(uint64_t *)(pn + 0x60);
     // 腰带控件的命中范围把上面几排（展开后的位置）也算在内，和戒指位 / 腰带位重叠（mini：落在戒指位上也命中腰带）——点在某个装备槽里就不算腰带
@@ -229,7 +230,7 @@ static void origin_note(module_t *m, int x, int y) {
     dm_cursor_item_info ci; uint64_t w = dm_wref_get(&g_down); atomic_store(&g_origin_xy, 0);
     if (!w || !dm_cursor_item(&ci)) return;
     g_pick_beltable = ci.beltable || ci.container == DM_ITEM_AT_BELT;
-    int32_t vw = *(int32_t *)(m->base + 0x211da38), vh = *(int32_t *)(m->base + 0x211da3c);
+    int32_t vw = *(int32_t *)(m->base + DA(0x211da38)), vh = *(int32_t *)(m->base + DA(0x211da3c));
     uint64_t fn = *(uint64_t *)(*(uint64_t *)w + 0x48); int x0 = x, x1 = x, y0 = y, y1 = y;
 #define ORG_HIT(px, py) (((int (*)(uint64_t, uint64_t))fn)(w, (uint64_t)(uint32_t)(px) | ((uint64_t)(uint32_t)(py) << 32)) & 1)
     if (!ORG_HIT(x, y)) return;
@@ -242,7 +243,7 @@ static void origin_note(module_t *m, int x, int y) {
     atomic_store(&g_origin_xy, (1ull << 63) | (uint64_t)(uint32_t)ox | ((uint64_t)(uint32_t)oy << 32));
 }
 int dm_ui_origin_point(float *nx, float *ny) {   // 最近一次「拿起」的物品原位中心（归一化）；0 = 没有 | Center of the original position of the most recently 'picked up' item (normalized); 0 = none
-    module_t *m = main_module(); if (!m) return 0; int32_t vw = *(int32_t *)(m->base + 0x211da38), vh = *(int32_t *)(m->base + 0x211da3c); uint64_t v = atomic_load(&g_origin_xy);
+    module_t *m = main_module(); if (!m) return 0; int32_t vw = *(int32_t *)(m->base + DA(0x211da38)), vh = *(int32_t *)(m->base + DA(0x211da3c)); uint64_t v = atomic_load(&g_origin_xy);
     if (!(v >> 63) || vw <= 0 || vh <= 0) return 0; *nx = (float)(((v & 0xffffffff) + 0.5) / vw); *ny = (float)((((v >> 32) & 0x7fffffff) + 0.5) / vh); return 1;
 }
 // 这下 A 是不是落在刚算出的拖放落点上：是且手上拿着物品，就登记「放不下再试」（往里挪一格）。排队放出与直通两条路径都要登记
@@ -356,8 +357,8 @@ static void cursor_apply(uint64_t *buttons, int32_t *lx, int32_t *ly) {
     if (!free_cursor_page(m)) { uint64_t mine = (DM_BTN_A | DM_BTN_Y) & ~dm_ui_auto_buttons();   /* 宿主自己替玩家按的键（对话菜单的确认、设置页的返回）照常放行 | Keys the host presses on the player's behalf (confirm in the dialogue menu, back on the settings page) pass through as usual */
         if (*buttons & mine) { static int lg; if (lg++ < 20) LOG("dm_cursor_apply：这一页没有自由光标，手势层带着光标请求送来的确认 / 丢弃键不放行（防止被模态框吃掉）"); *buttons &= ~mine; }
         g_naq = 0; g_rt.active = g_rt.pending = 0; atomic_store(&g_naq_pub, 0); return; }
-    int32_t width = *(int32_t *)(m->base + 0x211da38);
-    int32_t height = *(int32_t *)(m->base + 0x211da3c);
+    int32_t width = *(int32_t *)(m->base + DA(0x211da38));
+    int32_t height = *(int32_t *)(m->base + DA(0x211da3c));
     if (width <= 0 || height <= 0) { if (!warned++) LOG("【红】dm_cursor_apply：原版视口 %dx%d 无效，跳过", width, height); return; }
     int ix = (int)(((r >> 16) & 0xffff) / 65535.0 * width), iy = (int)((r & 0xffff) / 65535.0 * height);
     if (!(r >> 63)) { ix = g_rt.x; iy = g_rt.y; }   // 手指已抬起、只剩「往里挪再放」那一下 | The finger is already up; only the 'move inward and put down again' press remains
@@ -373,8 +374,8 @@ static void cursor_apply(uint64_t *buttons, int32_t *lx, int32_t *ly) {
     if (sn_on && ix == sn_tx && iy == sn_ty) { ix = sn_x; iy = sn_y; } else sn_on = 0;
     if (ix >= width) ix = width - 1;
     if (iy >= height) iy = height - 1;
-    int32_t cx = *(int32_t *)(m->base + 0x2d128f8);
-    int32_t cy = *(int32_t *)(m->base + 0x2d128fc);
+    int32_t cx = *(int32_t *)(m->base + DA(0x2d128f8));
+    int32_t cy = *(int32_t *)(m->base + DA(0x2d128fc));
     int arrived_now = (int)hypot((double)(ix - cx), (double)(iy - cy)) <= DM_CURSOR_NEAR;
     if (a_edge && (g_naq || !arrived_now)) {
         if (g_naq < AQ_MAX) g_aq[g_naq++] = (aq_entry){ix, iy, now_ns()};
@@ -430,7 +431,7 @@ static void cursor_apply(uint64_t *buttons, int32_t *lx, int32_t *ly) {
     if (distance > DM_CURSOR_JUMP && !sync_left) {
         sync_left = DM_CURSOR_SYNC_POLLS + 1; DM_LAT("jump");
         cx = tx - (int)lround(dx * (double)DM_CURSOR_LAND / distance); cy = ty - (int)lround(dy * (double)DM_CURSOR_LAND / distance);
-        *(int32_t *)(m->base + 0x2d128f8) = cx; *(int32_t *)(m->base + 0x2d128fc) = cy;
+        *(int32_t *)(m->base + DA(0x2d128f8)) = cx; *(int32_t *)(m->base + DA(0x2d128fc)) = cy;
         dx = tx - cx; dy = ty - cy; distance = (int)hypot((double)dx, (double)dy);
     }
     if (sync_left && --sync_left) {   // 等游戏取走新位置：摇杆回中、A / Y 都先压着（这下 A 还在队里或还按着，下面照常处理） | Waiting for the game to pick up the new position: stick centered, A / Y both held back for now (this A is still in the queue or still pressed; handled as usual below)
@@ -553,8 +554,8 @@ static void ui_send_mouse(module_t *m, uint64_t root, uint64_t act, int x, int y
 // Send a wheel event at the position of a given widget (game main thread; when a row is selected with the controller on the Custom page, this lets the original scroll area scroll into place by itself, dm_custom.c): notches > 0 = content moves down (revealing the rows above).
 // The position is the center of the widget's hit area (a coarse scan of the screen with its hit-test function); nothing is sent if the widget is not on screen
 void dm_ui_wheel_on(uint64_t w, int notches) {
-    module_t *m = main_module(); uint64_t root = 0; if (!m || !w || !notches) return; memcpy(&root, m->base + 0x2f05458, 8); if (!root) return;
-    int W = *(int32_t *)(m->base + 0x211da38), H = *(int32_t *)(m->base + 0x211da3c), x0 = W, x1 = -1, y0 = H, y1 = -1; if (W <= 0 || H <= 0) return;
+    module_t *m = main_module(); uint64_t root = 0; if (!m || !w || !notches) return; memcpy(&root, m->base + DA(0x2f05458), 8); if (!root) return;
+    int W = *(int32_t *)(m->base + DA(0x211da38)), H = *(int32_t *)(m->base + DA(0x211da3c)), x0 = W, x1 = -1, y0 = H, y1 = -1; if (W <= 0 || H <= 0) return;
     uint64_t fn = *(uint64_t *)(*(uint64_t *)w + 0x48);
     for (int y = 8; y < H; y += 16) for (int x = 8; x < W; x += 16) if (((int (*)(uint64_t, uint64_t))fn)(w, (uint64_t)(uint32_t)x | ((uint64_t)(uint32_t)y << 32)) & 1) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
     if (x1 < 0) return; int cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
@@ -614,7 +615,7 @@ static int item_walk(uint64_t w, uint64_t xy, int dep, char *hit, size_t hn) {
     if (dep == 1 && nm && !strncmp((const char *)nm, "HUD", 3)) return 0;   // HUD 各层（底栏那个 Belt 等）属于游戏画面：面板开着时不是物品区（设置页点「应用」被判成「物品区 Belt」，光标推摇杆改了别的设置） | The HUD layers (the Belt in the bottom bar, etc.) belong to the game picture: while a panel is open they are not an item area (tapping 「应用」(Apply) on the settings page was classified as 「物品区 Belt」(item area Belt), and the cursor pushing the stick changed another setting)
     // 高级仓库（宝石 / 材料 / 符文页）的成叠格：每格一个控件，名字是物品码（r01、gcw…），认虚表 main+0x20892f8（控件树转储）；它们的容器 advancedstash_* 自己没有矩形、命不中
     // Stacked cells of the advanced stash (gem / material / rune pages): one widget per cell, named by item code (r01, gcw...), identified by vtable main+0x20892f8 (widget tree dump); their containers advancedstash_* have no rectangle of their own and cannot be hit
-    if (nm && (item_name((const char *)nm) || (g_iw_base && (*(uint64_t *)w - g_iw_base == 0x20892f8 || *(uint64_t *)w - g_iw_base == 0x20898e8)))) {   /* 0x20898e8 = 单件任务槽（ImbueSocketWidget）：槽里那件就是手上那件，从槽上起手拖到背包格 = 放回背包 | 0x20898e8 = single-item task slot (ImbueSocketWidget): the item in the slot is the item in hand; starting a drag on the slot and dragging to an inventory cell = put it back into the inventory */ uint64_t vt = *(uint64_t *)w, fn = *(uint64_t *)(vt + 0x48);
+    if (nm && (item_name((const char *)nm) || (g_iw_base && (*(uint64_t *)w - g_iw_base == DA(0x20892f8) || *(uint64_t *)w - g_iw_base == DA(0x20898e8))))) {   /* 0x20898e8 = 单件任务槽（ImbueSocketWidget）：槽里那件就是手上那件，从槽上起手拖到背包格 = 放回背包 | 0x20898e8 = single-item task slot (ImbueSocketWidget): the item in the slot is the item in hand; starting a drag on the slot and dragging to an inventory cell = put it back into the inventory */ uint64_t vt = *(uint64_t *)w, fn = *(uint64_t *)(vt + 0x48);
         if (((int (*)(uint64_t, uint64_t))fn)(w, xy) & 1) { strlcpy(hit, (const char *)nm, hn); dm_wref_set(&g_slot, w); return 1; } }
     if (!ch || n > 256) return 0;
     for (uint64_t i = 0; i < n; i++) if (item_walk(*(uint64_t *)(ch + 8 * i), xy, dep + 1, hit, hn)) return 1;
@@ -719,7 +720,7 @@ static int bd_stat_walk(uint64_t w, uint64_t xy, int dep) {
     return 0;
 }
 static void bd_note_skill(module_t *m, uint64_t root, int x, int y) {
-    int32_t w = *(int32_t *)(m->base + 0x211da38), h = *(int32_t *)(m->base + 0x211da3c); if (w <= 0 || h <= 0) return;
+    int32_t w = *(int32_t *)(m->base + DA(0x211da38)), h = *(int32_t *)(m->base + DA(0x211da3c)); if (w <= 0 || h <= 0) return;
     // 上面盖着模态框（绑定框、确认框…）时不看底下的技能树：绑定框的格子压在技能图标上，点格子会被认成「点了底下那个技能」，
     // 前端只移光标、格子收不到点击（逐格读出第 2 排第 3 列不生效；格子算作可点控件后才走得到这里）
     // When a modal (binding box, confirmation box...) is on top, do not look at the skill tree underneath: the binding box's cells sit over skill icons, and tapping a cell would be read as "tapped that skill underneath",
@@ -739,16 +740,16 @@ static int inside_walk(uint64_t w, uint64_t xy, int dep, uint64_t vt_catch) {
     { const char *nm = (const char *)*(uint64_t *)(w + 8);   // 不画东西、只占位的辅助控件不算（名字来自实测：整屏命中、与面板无关） | Helper widgets that draw nothing and only occupy space do not count (names from measurement: full-screen hit, unrelated to panels)
       static const char *skip[] = { "PanelBordersPanel", "ControllerCursorBounds", "ShowItemsPanel", "MiniMenuPanel", "TooltipsPanel", "EmoteWheelPanel", "TransparentBG", "SpriteColoringHelper", "LanguageFontRemapper", "ShowItemsParameters", "ControllerCursorParameters", "MoviePlayer", "AutoMap", "TooltipTextBox" };   // TooltipTextBox：说明框伸到面板外时不算面板（点它 = 点面板外 = 关；mini 技能树页 2/5 被它挡住）   // AutoMap：小地图面板整屏占位（进局后常开） | TooltipTextBox: when the tooltip box extends outside the panel it does not count as a panel (tapping it = tapping outside the panel = close; on the second Mac it blocked 2/5 on the skill tree page)   // AutoMap: the minimap panel is a full-screen placeholder (always open after entering a run)
       if (nm) for (unsigned i = 0; i < sizeof skip / sizeof *skip; i++) if (!strcmp(nm, skip[i])) return 0; }
-    { uint64_t rel = vt - (vt_catch - 0x20c1328);   // 叶子控件，或带子控件的底板类（九宫格底板 0x20b9580、对话框边框 0x20bc048：设置页的 Background 就是带子控件的底板； | Leaf widgets, or backing classes with children (nine-slice backing 0x20b9580, dialog frame 0x20bc048: the Background of the settings page is a backing with children;
+    { uint64_t rel = vt - (vt_catch - DA(0x20c1328));   // 叶子控件，或带子控件的底板类（九宫格底板 0x20b9580、对话框边框 0x20bc048：设置页的 Background 就是带子控件的底板； | Leaf widgets, or backing classes with children (nine-slice backing 0x20b9580, dialog frame 0x20bc048: the Background of the settings page is a backing with children;
       // 带子控件的图片 0x20b8650：编年史「查看奖励」页的整页底板 RewardsBg 就是它，原先不算，卡片之间的空处判成「奖励页没盖住」，
       // 点下去穿到底下的编年史列表 / 分类 / 页签上，列表容器拿到焦点、金框画在奖励页上面（iPhone 15 Pro 截图）。按它自己的矩形算，同叶子图片；
       // 先查它的子控件、都没中才算它自己——名字要报到最里层（关闭钮按 TouchClose / close 的名字认）
       // Image widget with children 0x20b8650: the full-page backing RewardsBg of the Chronicle "View Rewards" page is one. It used to be ignored, so empty space between cards was judged "not covered by the rewards page",
       // and a tap fell through to the Chronicle list / categories / tabs underneath; the list container got focus and its gold frame was drawn over the rewards page (iPhone 15 Pro screenshot). It now counts with its own rect, like a leaf image;
       // its children are checked first and only if none is hit does it count itself, so the name is reported down to the innermost widget (the close button is recognized by the names TouchClose / close)
-      if (rel == 0x20b8650 && n && ch && n <= 256) { for (uint64_t i = 0; i < n; i++) if (inside_walk(*(uint64_t *)(ch + 8 * i), xy, dep + 1, vt_catch)) return 1;
+      if (rel == DA(0x20b8650) && n && ch && n <= 256) { for (uint64_t i = 0; i < n; i++) if (inside_walk(*(uint64_t *)(ch + 8 * i), xy, dep + 1, vt_catch)) return 1;
           uint64_t fn = *(uint64_t *)(vt + 0x48); if (((int (*)(uint64_t, uint64_t))fn)(w, xy) & 1) { g_inside_name = *(uint64_t *)(w + 8) ? (const char *)*(uint64_t *)(w + 8) : "?"; return 1; } return 0; }
-      if (!n || !ch || rel == 0x20b9580 || rel == 0x20bc048) { uint64_t fn = *(uint64_t *)(vt + 0x48); int h = ((int (*)(uint64_t, uint64_t))fn)(w, xy) & 1; if (h) { g_inside_name = *(uint64_t *)(w + 8) ? (const char *)*(uint64_t *)(w + 8) : "?"; return 1; } if (!n || !ch) return 0; } }
+      if (!n || !ch || rel == DA(0x20b9580) || rel == DA(0x20bc048)) { uint64_t fn = *(uint64_t *)(vt + 0x48); int h = ((int (*)(uint64_t, uint64_t))fn)(w, xy) & 1; if (h) { g_inside_name = *(uint64_t *)(w + 8) ? (const char *)*(uint64_t *)(w + 8) : "?"; return 1; } if (!n || !ch) return 0; } }
     if (n > 256) return 0;
     for (uint64_t i = 0; i < n; i++) if (inside_walk(*(uint64_t *)(ch + 8 * i), xy, dep + 1, vt_catch)) return 1;
     return 0;
@@ -765,7 +766,7 @@ static int in_item_panel_rect(module_t *m, uint64_t root, uint64_t xy) {
     // 左右各外扩 180 单位再判，石板外圈算「放回」不算「丢」——误丢比放回更伤
     // The panel's hit rect is narrower than the drawn slab (the inventory panel rect is 1408 units wide, the slab about 1770; the slab and the black grid are one background image, and no widget gives the slab bounds):
     // extend 180 units on each side before judging, so the slab's outer ring counts as "put back" rather than "drop" - a mistaken drop hurts more than a put-back
-    int32_t vh = *(int32_t *)(m->base + 0x211da3c); int x = (int)(uint32_t)xy; uint64_t yy = xy >> 32 << 32;
+    int32_t vh = *(int32_t *)(m->base + DA(0x211da3c)); int x = (int)(uint32_t)xy; uint64_t yy = xy >> 32 << 32;
     for (uint64_t i = 0; i < n; i++) { uint64_t p = *(uint64_t *)(ch + 8 * i); if (!p || !*(uint8_t *)(p + 0x50)) continue;
         uint64_t fn = *(uint64_t *)(*(uint64_t *)p + 0x48); int dx = (int)(180 * *(float *)(p + 0x80) * vh / 2160.0), xl = x > dx ? x - dx : 0;
         if (((((int (*)(uint64_t, uint64_t))fn)(p, xy) | ((int (*)(uint64_t, uint64_t))fn)(p, yy | (uint32_t)xl) | ((int (*)(uint64_t, uint64_t))fn)(p, yy | (uint32_t)(x + dx))) & 1)
@@ -778,7 +779,7 @@ static int ui_inside_panel(module_t *m, uint64_t root, uint64_t xy) {   // 从�
         if (nm && !strncmp(nm, "HUD", 3)) continue;   // HUD 各层属于游戏画面，不算面板 | HUD layers belong to the game screen and do not count as panels
         if (nm && !strcmp(nm, "NotificationPanel")) continue;   // 系统提示框不接点击（同 panel_skip） | system notifications do not take taps (same as panel_skip)
         if (nm && !strcmp(nm, "FocusManager")) continue;   // 焦点金框只是画在被选中控件上的框，不是可点的东西（同 panel_skip）：原先点到金框画着的地方命中「FocusIndicator@FocusManager」，那一下落空 | The focus gold frame is only a frame drawn on the selected widget, not something you can tap (same as panel_skip): before, tapping where the gold frame was drawn hit "FocusIndicator@FocusManager" and the tap went nowhere
-        if (inside_walk(p, xy, 1, (uint64_t)m->base + 0x20c1328)) { g_inside_owner = nm ? nm : "?"; return 1; } }
+        if (inside_walk(p, xy, 1, (uint64_t)m->base + DA(0x20c1328))) { g_inside_owner = nm ? nm : "?"; return 1; } }
     return 0;
 }
 // 就近吸附（手指热区；审计结果：可点控件普遍 4–5 毫米高，246 个里只有 12 个够 7 毫米）：
@@ -800,7 +801,7 @@ static int click_walk(uint64_t w, uint64_t xy, int dep, uint64_t base) {
     // 0x20b91c0 / 0x20b8718 = number box / text box (the gold deposit/withdraw quantity box, the naming box): the drawn box (the quantity box's BackgroundBox, layout x 244–986) is one ring wider than the input widget itself (323–953);
     // it used not to count as a clickable widget and so was not snapped to: a tap on the left end of the box (where the number is shown) landed on the popup backing, the input box did not open, and tapping 「好」(OK) = deposit / withdraw everything at the default maximum.
     // Once counted as clickable, the existing 3.5 mm snap (90 units) covers the margins on all four sides of the box (left 79, top 19, bottom 24)
-    if (vt == 0x20b7b00 || vt == 0x208a5f8 || vt == 0x20bc110 || vt == 0x20c7d68 || vt == 0x20c80f0 || vt == 0x20c6fb8 || vt == 0x20b84d0 || vt == 0x20b8cd0 || vt == 0x20b97f8 || vt == 0x20b91c0 || vt == 0x20b8718 || vt == 0x20baff8 || (vt == 0x20bad70 && g_click_exact)) {   /* 按钮 / 技能树「综合技能」页的技能图标（普通技能、物品技能，0x208a5f8）/ 开关按钮 / 属性「+」/ 任务图标 / 职业人物 / 列表行（0x20b8cd0 = 键鼠版选角页的角色行）/ 滚动条箭头 / 滑块（含两端箭头，只认直接点中） | Buttons / skill icons on the skill tree's 「综合技能」(General Skills) page (normal skills, item skills, 0x208a5f8) / toggle buttons / attribute "+" / quest icons / class characters / list rows (0x20b8cd0 = character rows on the keyboard-mouse character select page) / scrollbar arrows / sliders (including the arrows at both ends, direct hits only) */ uint64_t fn = *(uint64_t *)(*(uint64_t *)w + 0x48); if (((int (*)(uint64_t, uint64_t))fn)(w, xy) & 1) { dm_wref_set(&g_click, w); g_click_name = *(uint64_t *)(w + 8) ? (const char *)*(uint64_t *)(w + 8) : "?"; return 1; } }
+    if (vt == DA(0x20b7b00) || vt == DA(0x208a5f8) || vt == DA(0x20bc110) || vt == DA(0x20c7d68) || vt == DA(0x20c80f0) || vt == DA(0x20c6fb8) || vt == DA(0x20b84d0) || vt == DA(0x20b8cd0) || vt == DA(0x20b97f8) || vt == DA(0x20b91c0) || vt == DA(0x20b8718) || vt == DA(0x20baff8) || (vt == DA(0x20bad70) && g_click_exact)) {   /* 按钮 / 技能树「综合技能」页的技能图标（普通技能、物品技能，0x208a5f8）/ 开关按钮 / 属性「+」/ 任务图标 / 职业人物 / 列表行（0x20b8cd0 = 键鼠版选角页的角色行）/ 滚动条箭头 / 滑块（含两端箭头，只认直接点中） | Buttons / skill icons on the skill tree's 「综合技能」(General Skills) page (normal skills, item skills, 0x208a5f8) / toggle buttons / attribute "+" / quest icons / class characters / list rows (0x20b8cd0 = character rows on the keyboard-mouse character select page) / scrollbar arrows / sliders (including the arrows at both ends, direct hits only) */ uint64_t fn = *(uint64_t *)(*(uint64_t *)w + 0x48); if (((int (*)(uint64_t, uint64_t))fn)(w, xy) & 1) { dm_wref_set(&g_click, w); g_click_name = *(uint64_t *)(w + 8) ? (const char *)*(uint64_t *)(w + 8) : "?"; return 1; } }
     if (!ch || n > 256) return 0;
     for (uint64_t i = 0; i < n; i++) if (click_walk(*(uint64_t *)(ch + 8 * i), xy, dep + 1, base)) return 1;
     return 0;
@@ -865,7 +866,7 @@ static void slider_collect(uint64_t w, uint64_t vt, int dep, uint64_t *out, int 
     for (uint64_t i = 0; i < k; i++) slider_collect(*(uint64_t *)(ch + 8 * i), vt, dep + 1, out, n);
 }
 static int slider_arrow(module_t *m, uint64_t root, int *x, int *y, int W, int H) {
-    static uint64_t sl[48]; int n = 0; slider_collect(root, (uint64_t)m->base + 0x20bad70, 0, sl, &n); if (!n) return 0;
+    static uint64_t sl[48]; int n = 0; slider_collect(root, (uint64_t)m->base + DA(0x20bad70), 0, sl, &n); if (!n) return 0;
     float u = H / 2160.0f; int vt = (int)(106 * u), reach = (int)(212 * u), st = (int)(12 * u) > 1 ? (int)(12 * u) : 1, off = (int)(44 * u);
     for (int d = 0; d <= vt; d += st) for (int sg = 0; sg < (d ? 2 : 1); sg++) { int yy = *y + (sg ? d : -d); if (yy < 0 || yy >= H) continue;   // 由近到远找行 | Find the row from near to far
         for (int e = 0; e <= reach + st; e += st) for (int dir = -1; dir <= 1; dir += 2) { int xx = *x + dir * e; if (xx < 0 || xx >= W || (!e && dir > 0)) continue;
@@ -883,12 +884,12 @@ static int slider_arrow(module_t *m, uint64_t root, int *x, int *y, int W, int H
 }
 static void slot_center(uint64_t w, int *x, int *y, int vw, int vh, int cells);
 static int ui_snap(module_t *m, uint64_t root, int *x, int *y) {   // 0 周围没有可点控件 / 1 本来就在可点控件上 / 2 已挪到最近的可点控件上 / 6 压着被上层面板盖住的可点控件：不点 | 0 no clickable widget nearby / 1 already on a clickable widget / 2 moved to the nearest clickable widget / 6 on a clickable widget covered by an upper panel: do not click
-    int32_t w = *(int32_t *)(m->base + 0x211da38), h = *(int32_t *)(m->base + 0x211da3c); if (w <= 0 || h <= 0) return 0;
+    int32_t w = *(int32_t *)(m->base + DA(0x211da38)), h = *(int32_t *)(m->base + DA(0x211da3c)); if (w <= 0 || h <= 0) return 0;
     uint64_t ch = *(uint64_t *)(root + 0x58), n = *(uint64_t *)(root + 0x60), base = (uint64_t)m->base; if (!ch || n > 256) return 0;
     int top = ui_top_cover(m, root, *x, *y);
     if (getenv("DM_DBG_COVER")) { char b[900]; int k = 0; for (int i = (int)n - 1; i >= 0 && k < 820; i--) { uint64_t p = *(uint64_t *)(ch + 8 * i); if (!p || !*(uint8_t *)(p + 0x50)) continue; const char *nm = (const char *)*(uint64_t *)(p + 8);
             int rh = ((int (*)(uint64_t, uint64_t))*(uint64_t *)(*(uint64_t *)p + 0x48))(p, SNAP_XY(*x, *y)) & 1, r0 = ((int (*)(uint64_t, uint64_t))*(uint64_t *)(*(uint64_t *)p + 0x48))(p, SNAP_XY(3, 3)) & 1;
-            int lf = inside_walk(p, SNAP_XY(*x, *y), 1, base + 0x20c1328); if (!rh && !lf) continue;
+            int lf = inside_walk(p, SNAP_XY(*x, *y), 1, base + DA(0x20c1328)); if (!rh && !lf) continue;
             k += snprintf(b + k, sizeof b - k, " [%d]%s:根%d角%d叶=%s", i, nm ? nm : "?", rh, r0, lf ? g_inside_name : "-"); } LOG("盖层探查 (%d,%d)：%s", *x, *y, b); }
     int lo = top < 0 ? 0 : top;
 #define SNAP_AT(px, py, from, to) ({ int hit_ = 0; for (int i_ = (to); i_ >= (from) && !hit_; i_--) { uint64_t p_ = *(uint64_t *)(ch + 8 * i_); if (p_ && *(uint8_t *)(p_ + 0x50) && (top < 0 || panel_skip((const char *)*(uint64_t *)(p_ + 8)) != 1) && !panel_clipped(p_, SNAP_XY(px, py))) hit_ = click_walk(p_, SNAP_XY(px, py), 1, base); } hit_; })
@@ -988,7 +989,7 @@ static _Atomic int g_menu_want = -1;   // 这次点的是第几行：挪完方�
 // the back key is the original game's key for dismissing this prompt: the game sends VendorPanelMessage ResetToIdle, the prompt is dismissed and the vendor page carries on (local machine: tapping the shelf and tapping X afterwards both work)
 static int g_menu_dismiss;
 static int npc_menu_sel(uint64_t pn, uint64_t ct, int *cur) {
-    module_t *m = main_module(); uint64_t ls = pn ? *(uint64_t *)(pn + 0x248) : 0; if (!m || !ls || *(uint64_t *)ls != (uint64_t)m->base + 0x20b8df0 || *(uint64_t *)(ls + 0xd0) != ct) return 0;
+    module_t *m = main_module(); uint64_t ls = pn ? *(uint64_t *)(pn + 0x248) : 0; if (!m || !ls || *(uint64_t *)ls != (uint64_t)m->base + DA(0x20b8df0) || *(uint64_t *)(ls + 0xd0) != ct) return 0;
     int32_t c = *(int32_t *)(ls + 0x140); uint64_t n = *(uint64_t *)(ct + 0x60); *cur = c >= 0 && (uint64_t)c < n ? c : -1; return 1;
 }
 static int npc_menu(uint64_t root, int x, int y, int vh, int *delta) {
@@ -1139,7 +1140,7 @@ static int ui_classify(module_t *m, uint64_t root, int x, int y, char *hit, size
         // "Inside the box": the box has its own bounds and the point is inside, or one of its visible leaves / clickable widgets is hit (the confirmation box's 「应用 / 放弃」(Apply / Discard) buttons are only caught by the latter -
         // judging by leaves alone, a tap on 「应用」(Apply) was treated as outside the box and the confirmation box could not be pressed)
         int in = ((((int (*)(uint64_t, uint64_t))fn)(mp, xy) & 1) && !(((int (*)(uint64_t, uint64_t))fn)(mp, (uint64_t)3 | ((uint64_t)3 << 32)) & 1))
-              || inside_walk(mp, xy, 1, (uint64_t)m->base + 0x20c1328) || click_walk(mp, xy, 1, (uint64_t)m->base);
+              || inside_walk(mp, xy, 1, (uint64_t)m->base + DA(0x20c1328)) || click_walk(mp, xy, 1, (uint64_t)m->base);
         if (!in) { snprintf(hit, hn, "模态框外 %s", mn); g_modal_name = mn; return 9; } }
     // 单件任务槽面板（灌魔 / 打孔 / 个性化 / 古墓底座）的关闭钮画在外框右上角凹槽里，但它属于最先打开的 ImbueItemsPanel，凹槽那块被后开的背包面板与外框盖在上层：
     // 按层级它不算可点控件，游戏自己的鼠标分发也到不了它（点了有鼠标按下抬起、没有关面板消息）。点中它 = 走「点面板外 = 关面板」那条现成的路（原版的返回键）
@@ -1170,12 +1171,12 @@ static int ui_classify0(module_t *m, uint64_t root, int x, int y, char *hit, siz
     int lo = ui_top_cover(m, root, x, y); if (lo < 0) lo = 0;   // 只看盖住这一点的最上层面板和它上面的 | Only look at the topmost panel covering this point and those above it
     // 商人页上的交易结果提示是模态的，先于物品区判：它不盖住的地方（货架、背包格）点下去也算点「继续」，不许落到底下的格子上
     // The transaction result prompt on the vendor page is modal and is judged before the item area: tapping where it does not cover (shelf, inventory cells) also counts as tapping 「继续」(Continue), and must not fall onto the cells underneath
-    if (dm_shop_open()) { int nd = 0; if (npc_menu(root, x, y, *(int32_t *)(m->base + 0x211da3c), &nd)) {
+    if (dm_shop_open()) { int nd = 0; if (npc_menu(root, x, y, *(int32_t *)(m->base + DA(0x211da3c)), &nd)) {
         if (g_menu_dismiss) { atomic_store(&g_tab_top, 4); snprintf(hit, hn, "商人页结果提示（按返回收）"); return 2; }
         atomic_store(&g_tab_delta, nd); atomic_store(&g_tab_top, 3); snprintf(hit, hn, "对话菜单 %+d 行", nd); return 2; } }
     for (int i = (int)rn - 1; i >= lo; i--) { uint64_t pw = *(uint64_t *)(rch + 8 * i); if (item_walk(pw, xy, 1, hit, hn)) { g_slot_panel = pw ? (const char *)*(uint64_t *)(pw + 8) : NULL; return 1; } }
-    { int nd = 0; if (npc_menu(root, x, y, *(int32_t *)(m->base + 0x211da3c), &nd)) { atomic_store(&g_tab_delta, nd); atomic_store(&g_tab_top, 3); snprintf(hit, hn, "对话菜单 %+d 行", nd); return 2; } }
-    int d = 0, top = 0, th = 0; { int32_t vh = *(int32_t *)(m->base + 0x211da3c); static const int off[5] = { 0, 45, -45, 90, -90 };   // 页签条只有 3.5–4.7 毫米高：上下各放宽到 90 单位 | The tab bar is only 3.5–4.7 mm high: widened to 90 units above and below
+    { int nd = 0; if (npc_menu(root, x, y, *(int32_t *)(m->base + DA(0x211da3c)), &nd)) { atomic_store(&g_tab_delta, nd); atomic_store(&g_tab_top, 3); snprintf(hit, hn, "对话菜单 %+d 行", nd); return 2; } }
+    int d = 0, top = 0, th = 0; { int32_t vh = *(int32_t *)(m->base + DA(0x211da3c)); static const int off[5] = { 0, 45, -45, 90, -90 };   // 页签条只有 3.5–4.7 毫米高：上下各放宽到 90 单位 | The tab bar is only 3.5–4.7 mm high: widened to 90 units above and below
         // 放宽的那几档（i ≥ 1）只在触点本身没压着别的可点控件时才用：小站页每幕第一行紧贴幕页签，
         // 行的上半截被向下放宽的页签抢走（点第一行目的地成了切幕）。触点正压在页签上（i = 0）不受影响
         // The widened steps (i ≥ 1) are used only when the touch point itself is not on another clickable widget: on the waypoint page the first row of each act sits right against the act tabs,
@@ -1183,7 +1184,7 @@ static int ui_classify0(module_t *m, uint64_t root, int x, int y, char *hit, siz
         int on_ctl = -1;
         for (int i = 0; i < 5 && !th; i++) { if (i == 1) { int qx = x, qy = y; if (on_ctl < 0) on_ctl = ui_snap(m, root, &qx, &qy) == 1; if (on_ctl) break; }
             int yy = y + off[i] * vh / 2160; if (yy < 0 || yy >= vh) continue; int tl = ui_top_cover(m, root, x, yy); if (tl < 0) tl = 0;
-            for (int k = (int)rn - 1; k >= tl && !th; k--) th = tab_walk(*(uint64_t *)(rch + 8 * k), (uint64_t)(uint32_t)x | ((uint64_t)(uint32_t)yy << 32), 1, (uint64_t)m->base + 0x20ba3a8, &d, &top); } }
+            for (int k = (int)rn - 1; k >= tl && !th; k--) th = tab_walk(*(uint64_t *)(rch + 8 * k), (uint64_t)(uint32_t)x | ((uint64_t)(uint32_t)yy << 32), 1, (uint64_t)m->base + DA(0x20ba3a8), &d, &top); } }
     if (th) { atomic_store(&g_tab_delta, d); atomic_store(&g_tab_top, top); snprintf(hit, hn, "页签 %+d%s", d, top ? "（顶部）" : ""); return 2; }
     // 手柄版技能树的页内分页（防御光环 / 攻击光环…）不是页签条控件，是四个文字框 TextTabK，只认 ZL / ZR：点在第 K 个文字框上 = 按差值走。
     // 当前页 = TabK 里 Background 可见的那个（「综合技能」那页 Tab3 没有 Background：前三个都不可见就是它）。只在手柄版布局认（触屏版布局的技能树页签是可点的）
@@ -1196,7 +1197,7 @@ static int ui_classify0(module_t *m, uint64_t root, int x, int y, char *hit, siz
               snprintf(nm, sizeof nm, "Tab%d", k); uint64_t tb = k < 3 ? ui_find(sp, nm, 0) : 0, bg = tb ? ui_find(tb, "Background", 0) : 0; if (bg && *(uint8_t *)(bg + 0x50)) cur = k; }
           if (tgt >= 0) { dm_wref_set(&g_tab_ref, 0); atomic_store(&g_tab_have, 0); atomic_store(&g_tab_delta, tgt - cur); atomic_store(&g_tab_top, 0); snprintf(hit, hn, "技能树分页 %+d", tgt - cur); return 2; } } }
     { int sx = x, sy = y, sn = ui_snap(m, root, &sx, &sy); if (sn == 6) { snprintf(hit, hn, "盖:%s 不点", g_inside_name); return 6; }
-      if (sn == 1) { if (snap_guarded(root, g_click_name)) snap_guard_near(dm_wref_get(&g_click), g_click_name, x, y, sx, sy, *(int32_t *)(m->base + 0x211da38), *(int32_t *)(m->base + 0x211da3c));   // 只为留一行本体点数读数 | only to leave one line of readout of the widget body's size in points
+      if (sn == 1) { if (snap_guarded(root, g_click_name)) snap_guard_near(dm_wref_get(&g_click), g_click_name, x, y, sx, sy, *(int32_t *)(m->base + DA(0x211da38)), *(int32_t *)(m->base + DA(0x211da3c)));   // 只为留一行本体点数读数 | only to leave one line of readout of the widget body's size in points
           snprintf(hit, hn, " 可点控件 %s", g_click_name); bd_note_skill(m, root, sx, sy); return 0; }
       // 个人仓库的翻页箭头（命中框只有 64 单位见方，手机上约 13 点）：点偏了被吸附到箭头上时，同样发翻页请求——翻个人仓库页是宿主做的（dm_pages.c），
       // 原先只有正点在命中框里才发；吸附过去的那一下只发了原版点击，原版在个人页不认，表现为「点了没反应」（的翻页偶发点不动）
@@ -1204,13 +1205,13 @@ static int ui_classify0(module_t *m, uint64_t root, int x, int y, char *hit, siz
       // and previously it was sent only for a tap squarely inside the hit box; a tap snapped over sent only the original game's click, which the original game ignores on the personal page, showing up as "tapped and nothing happened" (page flipping that occasionally would not respond)
       if (sn && (!strcmp(g_click_name, "TouchStashLeft") || !strcmp(g_click_name, "TouchStashRight")) && pg_personal(root)) {
           void dm_pages_request_flip(int); int dir = g_click_name[10] == 'R' ? 1 : -1; dm_pages_request_flip(dir); snprintf(hit, hn, "个人仓库%s一页（点偏，吸附）", dir > 0 ? "下" : "上"); return 6; }
-      if (sn && snap_guarded(root, g_click_name) && !snap_guard_near(dm_wref_get(&g_click), g_click_name, x, y, sx, sy, *(int32_t *)(m->base + 0x211da38), *(int32_t *)(m->base + 0x211da3c))) { snprintf(hit, hn, "吸附到 %s：后果重的按钮只认本体（不足 44 点的外扩到 44 点见方），不点", g_click_name); return 6; }
+      if (sn && snap_guarded(root, g_click_name) && !snap_guard_near(dm_wref_get(&g_click), g_click_name, x, y, sx, sy, *(int32_t *)(m->base + DA(0x211da38)), *(int32_t *)(m->base + DA(0x211da3c)))) { snprintf(hit, hn, "吸附到 %s：后果重的按钮只认本体（不足 44 点的外扩到 44 点见方），不点", g_click_name); return 6; }
       if (sn) { snprintf(hit, hn, " 吸附 %s (%d,%d)", g_click_name, sx, sy); bd_note_skill(m, root, sx, sy); return 0; }   // 在可点控件上或它 3.5 毫米内（含面板边上的按钮外沿） | On a clickable widget or within 3.5 mm of it (including the outer rim of buttons at the panel edge)
       // 再外一圈（到 PG_REACH 单位）：周围没有别的可点控件抢这一下（上面的吸附没找到）、又不在物品格上（更前面已判）时也算点箭头——
       // 箭头连同这一圈的有效范围 = 64 + 2 × 112 = 288 单位见方，375 点高的屏上正好 50 点，更高的屏更大
       // One more ring out (up to PG_REACH units): when no other clickable widget around competes for this tap (the snap above found nothing) and it is not on an item cell (already checked further up), it also counts as tapping the arrow --
       // the effective range of the arrow together with this ring = 64 + 2 × 112 = 288 units square, exactly 50 points on a screen 375 points high, and larger on taller screens
-      { int dir = pg_personal(root) ? pg_near(root, x, y, *(int32_t *)(m->base + 0x211da3c)) : 0;
+      { int dir = pg_personal(root) ? pg_near(root, x, y, *(int32_t *)(m->base + DA(0x211da3c))) : 0;
         if (dir) { void dm_pages_request_flip(int); dm_pages_request_flip(dir); snprintf(hit, hn, "个人仓库%s一页（点偏，外圈）", dir > 0 ? "下" : "上"); return 6; } } }
     if (ui_inside_panel(m, root, xy)) { snprintf(hit, hn, " %s@%s", g_inside_name, g_inside_owner); atomic_store(&g_close_down, !strcmp(g_inside_name, "TouchClose") ? dm_guest_frame() : 0);
         if ((!strcmp(g_inside_name, "TouchClose") || !strcmp(g_inside_name, "close")) && atomic_load(&g_cube_side_on)) {   // 魔盒并排着：右上角关闭钮只关魔盒（这一下不点下去——点下去是把储藏箱一起关掉） | cube is side by side: the top-right close button closes only the cube (this tap is not pressed down -- pressing it would close the stash along with it)
@@ -1240,7 +1241,7 @@ void dm_ui_tab_go(void) {   // 前端在「点按落在页签上」（最近一�
 static int imbue_locked(module_t *m, uint64_t root) {
     uint64_t ip = m && root ? ui_find(root, "ImbueItemsPanel", 0) : 0; if (!ip || !*(uint8_t *)(ip + 0x50) || !has_visible_leaf(ip, 1)) return 0;
     dm_hud_info hi; dm_hud_get(&hi); if (!hi.valid || !hi.holding) return 0;
-    return !(dm_wref_get(&g_slot) && *(uint64_t *)dm_wref_get(&g_slot) == (uint64_t)m->base + 0x20898e8);
+    return !(dm_wref_get(&g_slot) && *(uint64_t *)dm_wref_get(&g_slot) == (uint64_t)m->base + DA(0x20898e8));
 }
 // 雇佣名单（#216）：原版只在手柄模式下「按住 X 显示佣兵技能」，触屏点或按住技能图标都不出说明。按在名单的某一行上答 12：
 // 手势层照「面板内其它控件」处理（点按 = 鼠标点击：点一行 = 选中它，点已选中的那一行 = 雇），只有按住不动满长按时长 = 按住 X 到松手（dm_touch_controls.c），那一下松手不算点按。
@@ -1259,7 +1260,7 @@ static int hire_row(uint64_t root, int x, int y) {
     uint64_t xy = (uint64_t)(uint32_t)x | ((uint64_t)(uint32_t)y << 32);
     // 行在列表控件的 Container 里（ListWidget：虚表 main+0x20b8df0，+0xd0 = Container，+0x140 = 选中下标；同对话菜单 npc_menu_sel）
     // The rows are in the list widget's Container (ListWidget: vtable main+0x20b8df0, +0xd0 = Container, +0x140 = selected index; same as the dialog menu, npc_menu_sel)
-    uint64_t ct = *(uint64_t *)lc == (uint64_t)m->base + 0x20b8df0 ? *(uint64_t *)(lc + 0xd0) : 0, rc = ct ? *(uint64_t *)(ct + 0x58) : 0, rn = ct ? *(uint64_t *)(ct + 0x60) : 0;
+    uint64_t ct = *(uint64_t *)lc == (uint64_t)m->base + DA(0x20b8df0) ? *(uint64_t *)(lc + 0xd0) : 0, rc = ct ? *(uint64_t *)(ct + 0x58) : 0, rn = ct ? *(uint64_t *)(ct + 0x60) : 0;
     for (uint64_t i = 0; rc && rn <= 64 && i < rn; i++) { uint64_t it = *(uint64_t *)(rc + 8 * i);
         if (!it || !*(uint8_t *)(it + 0x50) || !(((int (*)(uint64_t, uint64_t))*(uint64_t *)(*(uint64_t *)it + 0x48))(it, xy) & 1)) continue;
         atomic_store(&g_hire_arm_ns, now_ns()); atomic_store(&g_hire_arm, (1ull << 63) | i);
@@ -1281,17 +1282,17 @@ static int hire_row(uint64_t root, int x, int y) {
 static void ui_hire_focus_pump(void) {
     uint64_t a = atomic_load(&g_hire_arm); if (!a || now_ns() - atomic_load(&g_hire_arm_ns) < 400000000ull) return;
     atomic_store(&g_hire_arm, 0);
-    module_t *m = main_module(); uint64_t root = 0; if (m) memcpy(&root, m->base + 0x2f05458, 8);
+    module_t *m = main_module(); uint64_t root = 0; if (m) memcpy(&root, m->base + DA(0x2f05458), 8);
     uint64_t hp = root ? ui_panel(root, "HireMenuPanel") : 0, lc = hp && *(uint8_t *)(hp + 0x50) ? ui_find(hp, "ListContainer", 0) : 0;
-    if (!lc || *(uint64_t *)lc != (uint64_t)m->base + 0x20b8df0) return;
+    if (!lc || *(uint64_t *)lc != (uint64_t)m->base + DA(0x20b8df0)) return;
     int want = (int)(a & 0xffff), sel = *(int32_t *)(lc + 0x140), d = want - sel;
     if (sel < 0 || !d || atomic_load(&g_tab_left)) { if (d) LOG("雇佣名单：按住第 %d 行，焦点在第 %d 行，这次不挪（%s）", want, sel, sel < 0 ? "没有焦点" : "方向键还在按"); return; }
     atomic_store(&g_tab_top, 0); atomic_store(&g_tab_then, 0); atomic_store(&g_tab_mask, d > 0 ? DM_BTN_DOWN : DM_BTN_UP); atomic_store(&g_tab_left, d > 0 ? d : -d);
     LOG("雇佣名单：按住第 %d 行，焦点在第 %d 行 → 方向键 %+d 行，随后手势层按住 X 看技能", want, sel, d);
 }
 int dm_ui_item_at_now(float nx, float ny) {   // 只许游戏主线程调（Mac 宿主触点脚本在取手柄处跑） | Callable only from the game main thread (the Mac host touch point script runs where the controller is polled)
-    module_t *m = main_module(); if (!m) return 0; uint64_t root = 0; memcpy(&root, m->base + 0x2f05458, 8);
-    int32_t w = *(int32_t *)(m->base + 0x211da38), h = *(int32_t *)(m->base + 0x211da3c); if (!root || w <= 0 || h <= 0) return 0;
+    module_t *m = main_module(); if (!m) return 0; uint64_t root = 0; memcpy(&root, m->base + DA(0x2f05458), 8);
+    int32_t w = *(int32_t *)(m->base + DA(0x211da38)), h = *(int32_t *)(m->base + DA(0x211da3c)); if (!root || w <= 0 || h <= 0) return 0;
     { int dm_vault_ui_tip_gate(int, int); if ((dm_ui_panel_state() & DM_PS_VAULT) && dm_vault_ui_tip_gate((int)(nx * w), (int)(ny * h))) return 6; }
     { int dm_pouch_tip_gate(int, int); if (dm_pouch_tip_gate((int)(nx * w), (int)(ny * h))) return 6; }   // 百宝囊清单开着：点框外只收清单（dm_pouch.c）   // 同 ui_item_pump：编年史说明框外只收框 | Pouch list open: a tap outside the box only dismisses the list (dm_pouch.c)   // same as ui_item_pump: outside the chronicle tooltip only dismisses the box
     char hit[40]; g_cls_out = UI_OUT(nx, ny); int r = ui_classify(m, root, (int)(nx * w), (int)(ny * h), hit, sizeof hit);
@@ -1345,8 +1346,8 @@ int dm_ui_vault_drop(void) { return atomic_load(&g_vault_drop); }
 // A viewport pixel point on the inventory grid of the inventory panel (the grid of PlayerInventoryExpansionLayout): gives its position within the grid (in cells × 100) and the grid's column and row counts (used for dragging from the chronicle back to the inventory).
 // The bounds are binary-searched with the grid widget's own hit-test function (same as slot_center); cell pitch 112.5 units (scaled for a 2160 height)
 int dm_ui_bag_point(int x, int y, int *fx100, int *fy100, int *cols, int *rows) {
-    module_t *m = main_module(); if (!m) return 0; uint64_t root = 0; memcpy(&root, m->base + 0x2f05458, 8);
-    int32_t vw = *(int32_t *)(m->base + 0x211da38), vh = *(int32_t *)(m->base + 0x211da3c); uint64_t pn = root ? ui_panel(root, "PlayerInventoryExpansionLayout") : 0, g = pn ? ui_find(pn, "grid", 0) : 0;
+    module_t *m = main_module(); if (!m) return 0; uint64_t root = 0; memcpy(&root, m->base + DA(0x2f05458), 8);
+    int32_t vw = *(int32_t *)(m->base + DA(0x211da38)), vh = *(int32_t *)(m->base + DA(0x211da3c)); uint64_t pn = root ? ui_panel(root, "PlayerInventoryExpansionLayout") : 0, g = pn ? ui_find(pn, "grid", 0) : 0;
     if (!g || !*(uint8_t *)(g + 0x50) || vw <= 0 || vh <= 0 || x < 0 || y < 0 || x >= vw || y >= vh) return 0;
     uint64_t fn = *(uint64_t *)(*(uint64_t *)g + 0x48);
 #define BAG_HIT(px, py) (((int (*)(uint64_t, uint64_t))fn)(g, (uint64_t)(uint32_t)(px) | ((uint64_t)(uint32_t)(py) << 32)) & 1)
@@ -1372,7 +1373,7 @@ static int merc_lock_hit(const char *hit) {   // 返回 1 = 这次命中的是�
 static int ui_drop_kind(module_t *m, uint64_t root, int x, int yl, int yf) {
     // 松手时落点一律按物品图的位置（手指上方那个抬起点 yl）判，不看手指点——背包格、装备位、腰带格、箱子、货架、黑网格、面板外都同一口径
     // On release the drop point is always judged by the item image position (the lifted point yl above the finger), not the finger point - inventory cells, equipment slots, belt cells, stash, shelf, black grid and outside the panel all use the same convention
-    (void)yf; atomic_store(&g_drop_bag, 0); int32_t vw = *(int32_t *)(m->base + 0x211da38), vh = *(int32_t *)(m->base + 0x211da3c);
+    (void)yf; atomic_store(&g_drop_bag, 0); int32_t vw = *(int32_t *)(m->base + DA(0x211da38)), vh = *(int32_t *)(m->base + DA(0x211da3c));
     char hit[40]; int px = x, py = yl;
     int c = ui_classify(m, root, x, yl, hit, sizeof hit);
     if (c == 9) return 0;   // 模态框开着：落点一律算放回原处 | Modal open: every drop point counts as put back
@@ -1394,7 +1395,7 @@ static int ui_drop_kind(module_t *m, uint64_t root, int x, int yl, int yf) {
           // The slot widget's own rect (312×425 units) is one ring narrower than the drawn gold frame: an item image centered on the inner edge of the frame would be missed. Probe a further 70 units in each of left/right/up/down (scaled for a 2160 height) to cover the drawn frame
           static const int ox[5] = { 0, -70, 70, 0, 0 }, oy[5] = { 0, 0, 0, -70, 70 };
           for (int k = 0; k < 5 && vh > 0; k++) { int xx = x + ox[k] * vh / 2160, yy = yl + oy[k] * vh / 2160; if (xx < 0 || yy < 0) continue;
-              if (vt_hit_walk(ip, (uint64_t)(uint32_t)xx | ((uint64_t)(uint32_t)yy << 32), 0, (uint64_t)m->base + 0x20898e8)) return 8; }
+              if (vt_hit_walk(ip, (uint64_t)(uint32_t)xx | ((uint64_t)(uint32_t)yy << 32), 0, (uint64_t)m->base + DA(0x20898e8))) return 8; }
           // 落在这个面板自己的底板上、槽以外：放回原格。不按「面板外 = 丢」——丢下去的东西被面板挡着，玩家看不见（真全屏：偏到槽边 7 点就丢了）
           // Landed on this panel's own backing, outside the slot: put back to the original cell. Not treated as "outside the panel = drop" - the dropped item would be hidden by the panel and invisible to the player (true fullscreen: 7 pt off the slot edge and it was dropped)
           uint64_t bg = ui_find(ip, "Background", 0);
@@ -1428,7 +1429,7 @@ static int ui_drop_kind(module_t *m, uint64_t root, int x, int yl, int yf) {
 // Previously an unanswered query was treated as "item area" and a put-down was pressed at the drop point - when the drop point is on no cell nothing happens and the item stays in hand (the quiver hung at the right edge of the panel)
 int dm_ui_drop_last(void) { return atomic_load(&g_drop_last); }
 int dm_ui_drop_point(float *nx, float *ny) {   // 最近一次落点判定为 5 时的放下位置（归一化） | Put-down position (normalized) from the most recent drop-point verdict of 5
-    module_t *m = main_module(); if (!m) return 0; int32_t vw = *(int32_t *)(m->base + 0x211da38), vh = *(int32_t *)(m->base + 0x211da3c); if (vw <= 0 || vh <= 0) return 0;
+    module_t *m = main_module(); if (!m) return 0; int32_t vw = *(int32_t *)(m->base + DA(0x211da38)), vh = *(int32_t *)(m->base + DA(0x211da3c)); if (vw <= 0 || vh <= 0) return 0;
     uint64_t v = atomic_load(&g_drop_xy); *nx = (float)((v & 0xffffffff) + 0.5) / vw; *ny = (float)((v >> 32) + 0.5) / vh; return 1;
 }
 static _Atomic uint32_t g_iq_y2;
@@ -1437,8 +1438,8 @@ unsigned dm_ui_drop_query(float nx, float ny_lifted, float ny_finger) {
     return dm_ui_item_query(nx, ny_lifted);
 }
 int dm_ui_drop_at_now(float nx, float ny_lifted, float ny_finger) {   // 同步版，只许游戏主线程调 | Synchronous version, callable only from the game main thread
-    module_t *m = main_module(); if (!m) return 1; uint64_t root = 0; memcpy(&root, m->base + 0x2f05458, 8);
-    int32_t w = *(int32_t *)(m->base + 0x211da38), h = *(int32_t *)(m->base + 0x211da3c); if (!root || w <= 0 || h <= 0) return 1;
+    module_t *m = main_module(); if (!m) return 1; uint64_t root = 0; memcpy(&root, m->base + DA(0x2f05458), 8);
+    int32_t w = *(int32_t *)(m->base + DA(0x211da38)), h = *(int32_t *)(m->base + DA(0x211da3c)); if (!root || w <= 0 || h <= 0) return 1;
     g_cls_out = UI_OUT(nx, ny_lifted); return ui_drop_kind(m, root, (int)(nx * w), (int)(ny_lifted * h), (int)(ny_finger * h));
 }
 static _Atomic uint64_t g_buy_at;   // 位 63 = 有请求；x、y 各 16 位归一化 | Bit 63 = request pending; x and y each 16-bit normalized
@@ -1549,7 +1550,7 @@ static int finger_item(dm_cursor_item_info *ci, const char *who) {
         if (!near) has = 0; LOG("界面%s：光标是吸附到 %s 上的（请求 %d,%d → 落点 %d,%d）；四分之一格内%s", who, ci->code, tx, ty, px, py, near ? "够得着 → 按物品算" : "够不着 → 按空格算"); }
     return has;
 }
-static int belt_widget(uint64_t w) { return w && g_iw_base && *(uint64_t *)(*(uint64_t *)w + 0x28) == g_iw_base + 0x3911d8; }   // 物品栏里的原版腰带控件（消息处理 main+0x3911d8） | The original game's belt widget in the inventory panel (message handler main+0x3911d8)
+static int belt_widget(uint64_t w) { return w && g_iw_base && *(uint64_t *)(*(uint64_t *)w + 0x28) == g_iw_base + DA(0x3911d8); }   // 物品栏里的原版腰带控件（消息处理 main+0x3911d8） | The original game's belt widget in the inventory panel (message handler main+0x3911d8)
 static void ui_use_pump(void) {   // 主线程 | Main thread
     if (!atomic_exchange(&g_use_req, 0)) return;
     dm_cursor_item_info ci;
@@ -1587,7 +1588,7 @@ static void ui_long_pump(void) {   // 主线程：按游戏自己的悬停对象
         // "hold to sort" does (the shared stash pages are not owned by the player); when the widget class is not recognized, fall back
         // to the page number with the player as owner
         uint64_t gw = dm_wref_get(&g_slot);
-        if (page >= 0 && gw && g_iw_base && *(uint64_t *)gw - g_iw_base == 0x2089ab8) {
+        if (page >= 0 && gw && g_iw_base && *(uint64_t *)gw - g_iw_base == DA(0x2089ab8)) {
             uint32_t oid = *(uint32_t *)(gw + 0x5c4), oty = *(uint32_t *)(gw + 0x5c8); int pg = *(uint8_t *)(gw + 0x630);
             void dm_inv_sort_grid(uint32_t, uint32_t, int); dm_inv_sort_grid(oid, oty, pg);
             LOG("界面长按：物品格自己的属主 %u 类型 %u 页 %d（原先按页 %d、属主玩家）", oid, oty, pg, page);
@@ -1645,7 +1646,7 @@ static void ui_item_pump(uint64_t root, int width, int height) {
     if (r != 1 && r != 7 && dm_item_targeting()) { dm_item_target_cancel(); LOG("界面鉴定：点在物品区之外，退出鉴定态"); }
     if (r == 1) dm_wref_set(&g_down, dm_wref_get(&g_slot));   // 这次按下落在哪个物品区控件上（「拿起」那下算物品原位用） | Which item-area widget this press landed on (used to compute the item's original position on the "pick up" press)
     { dm_hud_info hh; dm_hud_get(&hh); if (r == 0 && hh.valid && hh.holding && g_inside_owner[0] && !in_item_panel_rect(main_module(), root, (uint64_t)(uint32_t)x | ((uint64_t)(uint32_t)y << 32))) r = 3; }   // 手上还拿着物品时点两侧黑网格：按面板外算（手势层 = 丢） | Tapping the black grid on either side while still holding an item: treated as outside the panel (gesture layer = drop)
-    if (r == 1 && dm_wref_get(&g_slot) && g_iw_base && *(uint64_t *)dm_wref_get(&g_slot) - g_iw_base == 0x20892f8) { r = 8; atomic_store(&g_exact_xy, (uint64_t)(uint32_t)x | (uint64_t)(uint32_t)y << 32); atomic_store(&g_stack_left, -1); atomic_store(&g_stack_want, 1); }   // 8 = 高级仓库里的成叠格（手势层照物品区处理，只有双击不同：取 1 件，不按住 Y——按住是原版的「移动 3 个」） | 8 = a stack cell in the advanced stash (the gesture layer handles it like the item area, only the double tap differs: take 1, without holding Y - holding is the original game's 「移动 3 个」(Move 3))
+    if (r == 1 && dm_wref_get(&g_slot) && g_iw_base && *(uint64_t *)dm_wref_get(&g_slot) - g_iw_base == DA(0x20892f8)) { r = 8; atomic_store(&g_exact_xy, (uint64_t)(uint32_t)x | (uint64_t)(uint32_t)y << 32); atomic_store(&g_stack_left, -1); atomic_store(&g_stack_want, 1); }   // 8 = 高级仓库里的成叠格（手势层照物品区处理，只有双击不同：取 1 件，不按住 Y——按住是原版的「移动 3 个」） | 8 = a stack cell in the advanced stash (the gesture layer handles it like the item area, only the double tap differs: take 1, without holding Y - holding is the original game's 「移动 3 个」(Move 3))
     g_press_stack = r == 8;
     if (r == 1 && imbue_locked(main_module(), root)) r = 10;   // 10 = 单件任务槽里有东西时，背包 / 身上的别的物品：手势层照物品区，但不拿起、双击不动（原版此时这些物品上不出「放置 / 丢弃」提示） | 10 = other items in the inventory / on the body while the single-item quest slot holds something: the gesture layer treats it like the item area, but no pick-up and double tap does nothing (the original game shows no 「放置 / 丢弃」(Place / Drop) hint on these items at this time)
     if (r == 1 && g_slot_panel && !strcmp(g_slot_panel, "VendorPanelLayout") && dm_shop_open()) r = 7;   // 7 = 商人货架上的货（手势层照物品区处理，只有起拖不同：拖到背包 = 买） | 7 = an item on the vendor shelf (the gesture layer handles it like the item area, only the drag start differs: dragging to the inventory = buy)
@@ -1727,7 +1728,7 @@ static void ui_drag_pump(module_t *m, uint64_t root, int W, int H) {
         { int dm_vault_ui_drag(int, int, int), dm_vault_ui_over(int, int); if ((dm_ui_panel_state() & DM_PS_VAULT) && dm_vault_ui_drag(0, ox, oy)) { kind = 3; return; }   // 编年史格子上起拖 = 往背包取（dm_vault_ui.c） | A drag started on a chronicle cell = take into the inventory (dm_vault_ui.c)
           if ((dm_ui_panel_state() & DM_PS_VAULT) && dm_vault_ui_over(ox, oy)) { kind = 0; return; } }   // 编年史页上别处起拖：什么都不发（不发滚轮 / 滑块点击给底下的原版魔盒容器，独立页面） | Drag started elsewhere on the chronicle page: send nothing (no wheel / slider clicks to the original game's cube container underneath; independent page)
         if (kind == 2) {
-            static uint64_t sl[48]; int n = 0; dg_sliders(root, (uint64_t)m->base + 0x20bad70, 0, sl, &n);
+            static uint64_t sl[48]; int n = 0; dg_sliders(root, (uint64_t)m->base + DA(0x20bad70), 0, sl, &n);
             int tol = (int)(atomic_load(&g_dg_tol) / 65535.0 * H), q = H / 180 > 1 ? H / 180 : 1; uint64_t w = 0; int hy = oy, hx = ox;
             for (int d = 0; d <= tol && !w; d += q) for (int sg = 0; sg < (d ? 2 : 1) && !w; sg++) { int y = oy + (sg ? d : -d); if (y < 0 || y >= H) continue;   // 由近到远：先起手那一行，再上下各放宽（手指粗细） | From near to far: the starting row first, then widened up and down (finger thickness)
                 for (int e = 0; e < 5 && !w; e++) { int x = ox + (e == 1 ? -tol / 2 : e == 2 ? tol / 2 : e == 3 ? -tol : e == 4 ? tol : 0); if (x < 0 || x >= W) continue;   // 左右也放宽：起手压在滑槽端头外一点也算 | Also widened left and right: starting slightly outside the end of the slider track still counts
@@ -1838,8 +1839,8 @@ static void swaptab_pump(uint64_t root) {
     // The skills granted by items changed (weapon set swapped, the client skill linked list received new nodes; this is a tick or two later than the server-side set number, and refreshing on the set-number change refreshes to the old ones, measured on the local machine): the original game only builds the item skill list when switching to this page,
     // the original game only builds the item skill list when the skill tree function page opens (sending "switch to page 3 / 4" within the page does not rebuild either, measured on the local machine), so switch the function page away and back, then reselect the general skills page
     static uint32_t lastsig; static int had; uint32_t sig = dm_swapskill_itemsig(); if (show && had && sig != lastsig) { module_t *sm = main_module(); uint64_t us = ui_find(root, "UISwitcher", 0);
-        if (sm && us && *(uint8_t *)(us + 0x50) && *(uint64_t *)(*(uint64_t *)us + 0x28) == (uint64_t)sm->base + 0x404fd8) { int cur = *(int32_t *)(us + 0x1b8);
-            ((void (*)(uint64_t, int, int))(sm->base + 0x405898))(us, cur - 1, 0); ((void (*)(uint64_t, int, int))(sm->base + 0x405898))(us, cur, 1);   // 功能页切走再切回（同点页签直切那条，main+0x405898），技能树重开时按新武器组建列表 | Switch the function page away and back (same path as the direct switch on tapping a tab, main+0x405898); when the skill tree reopens it builds the list for the new weapon set
+        if (sm && us && *(uint8_t *)(us + 0x50) && *(uint64_t *)(*(uint64_t *)us + 0x28) == (uint64_t)sm->base + DA(0x404fd8)) { int cur = *(int32_t *)(us + 0x1b8);
+            ((void (*)(uint64_t, int, int))(sm->base + DA(0x405898)))(us, cur - 1, 0); ((void (*)(uint64_t, int, int))(sm->base + DA(0x405898)))(us, cur, 1);   // 功能页切走再切回（同点页签直切那条，main+0x405898），技能树重开时按新武器组建列表 | Switch the function page away and back (same path as the direct switch on tapping a tab, main+0x405898); when the skill tree reopens it builds the list for the new weapon set
             fe_send("SkillsTreePanelMessage", "ActivateTab", "3"); LOG("副手组技能：武器组的物品技能变了 → 技能树重开到综合技能页"); } }
     lastsig = sig; had = show; (void)w;
     for (int k = 0; k < 4 && tw; k++) { uint64_t x = swaptab_w(root, k); if (!x) continue; int v = show && (k >= 2 || (w < 0 ? k == 0 : k == w)); ui_show_ours(x, v); }
@@ -1881,7 +1882,7 @@ static int ui_bind_modal_tap(uint64_t root, int x, int y) {   // 界面点击落
     // 没点中格子时，上下各探 32 / 45 单位、左右各探 45 单位（只对最左 / 最右一列有用），由近到远取第一个探到的格子
     // A cell is only 130 units square (about 4 mm on a phone), with 64 units between the two rows and cells in the same row touching side by side. The hit area is extended toward directions with no neighbor (no visual change):
     // when no cell is hit, probe 32 / 45 units up and down and 45 units left and right (only useful for the leftmost / rightmost column), taking the first cell found from near to far
-    if (!slot) { module_t *m = main_module(); int vh = m ? *(int32_t *)(m->base + 0x211da3c) : 0; static const int oy[8] = { -32, 32, -45, 45, 0, 0, -32, 32 }, ox[8] = { 0, 0, 0, 0, -45, 45, -45, 45 };
+    if (!slot) { module_t *m = main_module(); int vh = m ? *(int32_t *)(m->base + DA(0x211da3c)) : 0; static const int oy[8] = { -32, 32, -45, 45, 0, 0, -32, 32 }, ox[8] = { 0, 0, 0, 0, -45, 45, -45, 45 };
         for (int k = 0; k < 8 && !slot && vh > 0; k++) { int xx = x + ox[k] * vh / 2160, yy = y + oy[k] * vh / 2160; if (xx < 0 || yy < 0) continue; slot = bd_modal_walk(md, (uint64_t)(uint32_t)xx | ((uint64_t)(uint32_t)yy << 32), 0); } }
     if (!slot) {   // 点在框外 = 取消，留在技能树。取消键是 MINUS（mini 逐个量：MINUS / PLUS / ZR 都只关这个框、不绑定、技能树还在；B 不是取消——B 是第 2 列的目标键，按了就绑上去）。框内空白处不动 | A tap outside the box = cancel, staying in the skill tree. The cancel key is MINUS (measured one by one on the second Mac: MINUS / PLUS / ZR all just close this box, with no binding and the skill tree still open; B is not cancel - B is the target key of column 2, and pressing it binds there). Blank areas inside the box do nothing
         uint64_t bg = ui_find(md, "Background", 0); uint64_t xy = (uint64_t)(uint32_t)x | ((uint64_t)(uint32_t)y << 32);
@@ -1927,7 +1928,7 @@ static int mv_allowed(int own, uint64_t w) {
 }
 static int mv_count(int own);
 static void mv_prune(void) {   // 不在界面树上的条目直接忘掉（不写回：对象已被游戏销毁）；只在要新加条目时调（界面重建时才有，少） | Entries not on the UI tree are simply forgotten (no write-back: the object has been destroyed by the game); only called when a new entry is about to be added (only happens on a UI rebuild, rare)
-    module_t *m = main_module(); uint64_t root = 0; if (!m) return; memcpy(&root, m->base + 0x2f05458, 8); if (!root) return; int n0 = g_nmv;
+    module_t *m = main_module(); uint64_t root = 0; if (!m) return; memcpy(&root, m->base + DA(0x2f05458), 8); if (!root) return; int n0 = g_nmv;
     for (int i = g_nmv - 1; i >= 0; i--) if (!ui_has(root, g_mv[i].r.w, 0)) g_mv[i] = g_mv[--g_nmv];
     if (g_nmv != n0) { static int lg; if (lg++ < 20) LOG("位置守卫：%d 条的控件已不在界面树上（界面重建过），忘掉（剩 %d）", n0 - g_nmv, g_nmv); }
 }
@@ -2071,10 +2072,10 @@ int dm_ui_map_is_full(void) { return atomic_load(&g_map_full_now); }
 // and the vertical one is written as the number of cells corresponding to "move up by this distance". Screen pixels per cell follow the game's own algorithm (0x413280–0x413298): max(⌈panel scale × [panel+0x15a8] × 8⌉ ÷ 8, 1/8) × [main+0x2d5e91c],
 // with panel scale obtained by calling the game's main+0x390b38(panel). Written only for the fullscreen map (not mini) when the UI rect is shifted down; in all other cases the value we wrote is cleared. The top-right minimap uses the top-lift and does not need this.
 static void ui_map_center(module_t *m, uint64_t root, int mini) {
-    static int ours; int32_t *sc = (int32_t *)(m->base + 0x2d5e914); int want = 0;
+    static int ours; int32_t *sc = (int32_t *)(m->base + DA(0x2d5e914)); int want = 0;
     int x, y, w, h, rw = 0, rh = 0; dm_ui_rect(&x, &y, &w, &h); uint64_t am = !mini && dm_uiscreen_ingame() && dm_screen_real(&rw, &rh) && h > 0 && h < rh ? ui_panel(root, "AutoMap") : 0;
-    if (am && *(uint64_t *)am == (uint64_t)m->base + 0x20c58a0) { float q = ceilf(((float (*)(uint64_t))(m->base + 0x390b38))(am) * *(float *)(am + 0x15a8) * 8) / 8; if (q < 0.125f) q = 0.125f;
-        float cell = q * *(float *)(m->base + 0x2d5e91c); if (cell > 0.1f) want = (int)lroundf((y - (rh - h) / 2.0f) / cell); }
+    if (am && *(uint64_t *)am == (uint64_t)m->base + DA(0x20c58a0)) { float q = ceilf(((float (*)(uint64_t))(m->base + DA(0x390b38)))(am) * *(float *)(am + 0x15a8) * 8) / 8; if (q < 0.125f) q = 0.125f;
+        float cell = q * *(float *)(m->base + DA(0x2d5e91c)); if (cell > 0.1f) want = (int)lroundf((y - (rh - h) / 2.0f) / cell); }
     if (*sc == want || (*sc != ours && *sc != 0)) { if (*sc == want) ours = want; return; }   // 已是目标值；或是别人写的非零值（不是我们上次写的）：不动 | Already the target value; or a non-zero value written by someone else (not what we last wrote): leave it alone
     { static int lg; if (lg++ < 8) LOG("全屏地图中心：纵向卷动量 %d → %d 格", *sc, want); } *sc = want; ours = want;
 }
@@ -2102,17 +2103,17 @@ static void ui_map_pump(module_t *m, uint64_t root) {
         if (pending >= 0) { static int n; if (n++ < 4) LOG("地图：局外的切换请求已丢掉（局外不调原版地图切换）"); }
         return;
     }
-    int cfg = *(volatile int32_t *)(m->base + 0x2d479f4), mini = *(volatile int32_t *)(m->base + 0x2d5c748);
+    int cfg = *(volatile int32_t *)(m->base + DA(0x2d479f4)), mini = *(volatile int32_t *)(m->base + DA(0x2d5c748));
     // 测试开关 DM_TEST_AUTOMAP=<帧>:<档>：到帧把配置改成这一档并调回调（当作玩家在选项页选了它）
     // Test switch DM_TEST_AUTOMAP=<frame>:<setting>: at that frame, change the config to this setting and call the callback (as if the player had picked it on the options page)
     { static long at = -1; static int tv; uint64_t fr = dm_guest_frame(); if (at < 0) { const char *e = getenv("DM_TEST_AUTOMAP"); at = e ? atol(e) : 0; const char *c = e ? strchr(e, ':') : NULL; tv = c ? atoi(c + 1) : 0; }
-      if (at > 0 && fr >= (uint64_t)at) { at = 0; *(volatile int32_t *)(m->base + 0x2d479f4) = tv; ((void (*)(int))(m->base + 0x40f780))(tv); cfg = tv; mini = *(volatile int32_t *)(m->base + 0x2d5c748); LOG("测试 DM_TEST_AUTOMAP：帧 %llu 把「透视地图尺寸」改成 %d", (unsigned long long)fr, tv); } }
+      if (at > 0 && fr >= (uint64_t)at) { at = 0; *(volatile int32_t *)(m->base + DA(0x2d479f4)) = tv; ((void (*)(int))(m->base + DA(0x40f780)))(tv); cfg = tv; mini = *(volatile int32_t *)(m->base + DA(0x2d5c748)); LOG("测试 DM_TEST_AUTOMAP：帧 %llu 把「透视地图尺寸」改成 %d", (unsigned long long)fr, tv); } }
     int dm_padmode_current(void); dm_hud_info hi; dm_hud_get(&hi);
     int r = atomic_exchange(&g_map_req, -1);
     if (dm_padmode_current()) {   // 手柄模式是原版界面：三档照原版，只有微缩档能临时切全屏 | controller mode is the original UI: the three settings work as in the original game, and only the minimap settings can switch to full screen temporarily
         if (r >= 0) {
             if (cfg != 1 && cfg != 2) { static int n; if (n++ < 4) LOG("地图切换：玩家的「透视地图尺寸」是 %d（不是微缩档），不切", cfg); }
-            else if ((mini == 0) != r) { ((void (*)(int))(m->base + 0x40f780))(r ? 0 : cfg); mini = *(volatile int32_t *)(m->base + 0x2d5c748); LOG("地图切换：→ %s（配置值 %d 不动，不落盘）", r ? "全屏" : cfg == 1 ? "微缩放左" : "微缩放右", cfg); }
+            else if ((mini == 0) != r) { ((void (*)(int))(m->base + DA(0x40f780)))(r ? 0 : cfg); mini = *(volatile int32_t *)(m->base + DA(0x2d5c748)); LOG("地图切换：→ %s（配置值 %d 不动，不落盘）", r ? "全屏" : cfg == 1 ? "微缩放左" : "微缩放右", cfg); }
         }
         atomic_store(&g_map_full_now, mini == 0 && (cfg == 1 || cfg == 2)); return;
     }
@@ -2121,11 +2122,11 @@ static void ui_map_pump(module_t *m, uint64_t root) {
     if (r >= 0 && g_map_want != r) { g_map_want = r; LOG("地图：玩家点了 → 记住%s", r ? "全屏地图" : "小地图"); }
     int small = cfg == 1 ? 1 : 2, hold = atomic_load(&g_map_hold), want = g_map_want == 1 && !hold;   // 全屏档时小地图按微缩放右显示 | with the full-screen setting, the minimap is shown as minimap right
     if (hi.valid && (mini == 0) != want) {   // 局外已在函数开头返回；valid 只保证读得到玩家。换区域后游戏按配置重建、开关面板，都在这里对回去 | out of a run already returned at the top; valid only means the player is readable. After an area change the game rebuilds from the config, and panels open / close: both are put right here
-        ((void (*)(int))(m->base + 0x40f780))(want ? 0 : small); mini = *(volatile int32_t *)(m->base + 0x2d5c748);
+        ((void (*)(int))(m->base + DA(0x40f780)))(want ? 0 : small); mini = *(volatile int32_t *)(m->base + DA(0x2d5c748));
         static int n; if (n++ < 40) LOG("地图：→ %s（%s；配置值 %d 不动）", want ? "全屏" : small == 1 ? "微缩放左" : "微缩放右", hold ? "面板开着先让开" : g_map_want ? "玩家要全屏" : "玩家要小地图", cfg); }
     atomic_store(&g_map_full_now, mini == 0);
     { void dm_ui_key_pulse_alone(uint64_t mask, int frames); uint64_t am = ui_panel(root, "AutoMap"); static uint64_t sent;
-      if (am && *(uint64_t *)am == (uint64_t)m->base + 0x20c58a0 && !*(uint8_t *)(am + 0x50) && *(volatile int32_t *)(m->base + 0x2d485b4) && hi.valid && dm_uiscreen_ingame() && !atomic_load(&g_map_movie)) {
+      if (am && *(uint64_t *)am == (uint64_t)m->base + DA(0x20c58a0) && !*(uint8_t *)(am + 0x50) && *(volatile int32_t *)(m->base + DA(0x2d485b4)) && hi.valid && dm_uiscreen_ingame() && !atomic_load(&g_map_movie)) {
           uint64_t fr = dm_guest_frame(); if (!sent || fr >= sent + 120) { sent = fr; dm_ui_key_pulse_alone(DM_BTN_MINUS, 4); LOG("地图：局内小地图关着（过场关的）、选项「进局自动开启地图」开着 → 替玩家按一下地图键（−）"); } } }
 }
 // ---------- 右上角小地图的位置：触摸层把它当点击区（点一下 = 地图开关键），矩形取游戏自己的 AutoMap 面板，不写死 ----------
@@ -2238,7 +2239,7 @@ static void ui_note_dock_pump(uint64_t root) {
     // （离原位近、又不出屏的那侧），说明框没了回原位。提示框中心 y = 界面高 + 目标 × 界面高 / 2160、半高 = 矩形高 × 界面高 / 4320、半宽 = 矩形宽 × 界面高 / 4320（布局单位，界面高对应 2160）
     // While the description box is open the notice box does not cover it (same for iOS / Mac): in panel state, if a description was submitted this frame or the previous one and the estimated rectangle intersects the notice box, move the notice box directly above / below the description box
     // (the side closer to the original position that stays on screen); return to the original position when the description box is gone. Notice box center y = UI height + target × UI height / 2160, half height = rect height × UI height / 4320, half width = rect width × UI height / 4320 (layout units, UI height corresponds to 2160)
-    { module_t *mm = main_module(); int UW = mm ? *(int32_t *)(mm->base + 0x211da38) : 0, UH = mm ? *(int32_t *)(mm->base + 0x211da3c) : 0; uint64_t fr = dm_guest_frame(), tf = atomic_load(&g_tip_fr);
+    { module_t *mm = main_module(); int UW = mm ? *(int32_t *)(mm->base + DA(0x211da38)) : 0, UH = mm ? *(int32_t *)(mm->base + DA(0x211da3c)) : 0; uint64_t fr = dm_guest_frame(), tf = atomic_load(&g_tip_fr);
       static int moved; int32_t rw = *(int32_t *)(w + 0x78);
       if (panel && UH > 0 && h > 0 && rw > 0 && tf && fr - tf <= 2) {
           int cy = UH + (int)lroundf((float)pv * UH / 2160.0f), hh = (int)lroundf((float)h * UH / 4320.0f), hw = (int)lroundf((float)rw * UH / 4320.0f), gap = UH / 90;
@@ -2281,7 +2282,7 @@ static void ui_trove_tabs_pump(module_t *m, uint64_t root, uint64_t fr) {
     // Only done under the Trove layout (detected by: rune slot r01 is parented to the gem container = wide_stash.py trove_slots is in effect). Without that layout (the Mac host runs the original five tabs, with the three pages still separate)
     // hiding the materials / runes tabs would leave those two pages unreachable
     { uint64_t gm = tabs ? ui_find(bk, "advancedstash_gems", 0) : 0; if (!gm || !ui_find(gm, "r01", 0)) tabs = 0; }
-    g_mv_want[MV_TROVE] = tabs != 0; if (!tabs || *(uint64_t *)tabs != (uint64_t)m->base + 0x20ba3a8) { mv_restore(root, MV_TROVE); return; }
+    g_mv_want[MV_TROVE] = tabs != 0; if (!tabs || *(uint64_t *)tabs != (uint64_t)m->base + DA(0x20ba3a8)) { mv_restore(root, MV_TROVE); return; }
     uint64_t ch = *(uint64_t *)(tabs + 0x58), n = *(uint64_t *)(tabs + 0x60); int x0 = 0, x1 = 0, have = 0;
     for (uint64_t i = 0; ch && i < n && i < 64; i++) { uint64_t c = *(uint64_t *)(ch + 8 * i); const char *cn = c ? (const char *)*(uint64_t *)(c + 8) : NULL; if (!cn) continue;
         if (!strcmp(cn, "Image0")) { x0 = *(int32_t *)(c + 0x70); have |= 1; } if (!strcmp(cn, "Image1")) { x1 = *(int32_t *)(c + 0x70); have |= 2; } }
@@ -2296,7 +2297,7 @@ static void ui_trove_tabs_pump(module_t *m, uint64_t root, uint64_t fr) {
     // The paging arrows (TouchStashLeft / Right, which we put back) are only needed on the personal and shared tabs: on the Trove and Chronicle tabs they are moved off screen (they used to be drawn always, landing on the stone face of the Trove bottom band)
     for (int k = 0; k < 2; k++) { uint64_t t = ui_find(bk, k ? "TouchStashRight" : "TouchStashLeft", 0); static int32_t ox[2] = { INT32_MIN, INT32_MIN }; if (!t) continue;
         int32_t x = *(int32_t *)(t + 0x70); if (x < 50000) ox[k] = x; if (ox[k] != INT32_MIN) ui_move_ours(t, sel >= 2 ? 99999 : ox[k]); }
-    if (sel == 3 || sel == 4) { int to = last >= 5 ? 2 : 5; ((void (*)(uint64_t, int, int))(m->base + 0xad9b80))(tabs, to, 0); LOG("珍宝匣页签：落在第 %d 个（空页，上一个是第 %d 个）→ 改选第 %d 个，现为 %d", sel, last, to, TAB_SEL(tabs)); last = TAB_SEL(tabs); }
+    if (sel == 3 || sel == 4) { int to = last >= 5 ? 2 : 5; ((void (*)(uint64_t, int, int))(m->base + DA(0xad9b80)))(tabs, to, 0); LOG("珍宝匣页签：落在第 %d 个（空页，上一个是第 %d 个）→ 改选第 %d 个，现为 %d", sel, last, to, TAB_SEL(tabs)); last = TAB_SEL(tabs); }
     else last = sel;
 }
 // NPC 对话菜单（交谈 / 交易…，NpcDialogPanel）跟着 NPC 摆：位置是经典坐标（800×600 基准，面板 +0x220 / +0x224，y 再减 +0x228），游戏每帧由 main+0x3dab64 经 main+0x45b260
@@ -2341,7 +2342,7 @@ static void ui_wtap_pump(module_t *m, uint64_t root, int width, int height) {   
     uint64_t v = atomic_exchange(&g_wtap, 0); if (!(v >> 63)) return;
     int x = (int)lround((int16_t)(v >> 46 & 0xffff) / 8192.0 * width), y = (int)lround((int16_t)(v >> 30 & 0xffff) / 8192.0 * height);
     uint64_t p = ui_find(root, "HireablesPanel", 0), hd = p && *(uint8_t *)(p + 0x50) ? *(uint64_t *)(p + 0x1c8) : 0;
-    if (hd && *(int32_t *)(m->base + 0x2d58cb0) != 2 && (((int (*)(uint64_t, uint64_t))*(uint64_t *)(*(uint64_t *)hd + 0x48))(hd, (uint64_t)(uint32_t)x | (uint64_t)(uint32_t)y << 32) & 1)) {
+    if (hd && *(int32_t *)(m->base + DA(0x2d58cb0)) != 2 && (((int (*)(uint64_t, uint64_t))*(uint64_t *)(*(uint64_t *)hd + 0x48))(hd, (uint64_t)(uint32_t)x | (uint64_t)(uint32_t)y << 32) & 1)) {
         atomic_store(&g_mercpg, 1); LOG("界面命中：(%d,%d) → 佣兵头像，开佣兵页", x, y); return; }
     // 讲话文字框 ScrollSpeechPanel 单独开着（物件 / 任务触发的讲话，如远古人祭坛：没有 NpcDialogPanel，前端不进面板态，手指点它原先穿到世界、文字要自己滚完半分多钟）：
     // 点在框上（边框 DialogBorder 或文字 ScrollingText）= 照面板态点它的同一条路送一次界面鼠标点击——原版自己收到点击后发 ScrollingTextEnd 关框（NPC 开场白那种场合一直是这么关的）。框外的点照常交给世界
@@ -2360,7 +2361,7 @@ static void ui_mercpg_pump(module_t *m, uint64_t root, uint64_t fr) {
     static int on, tries, page; static uint64_t pressed;
     if (atomic_exchange(&g_mercpg, 0) && !on) { on = 1; tries = 0; page = -1; pressed = 0; }
     if (!on) return;
-    if (*(uint8_t *)(m->base + 0x2d5ff66)) { LOG("佣兵页：已开（按键 %d 次）", tries); on = 0; return; }
+    if (*(uint8_t *)(m->base + DA(0x2d5ff66))) { LOG("佣兵页：已开（按键 %d 次）", tries); on = 0; return; }
     if (tries >= 9) { LOG("【红】佣兵页：按了 %d 次键还没翻到，放弃", tries); on = 0; return; }
     int dm = bd_open(root, "UISwitcher"), cur = dm ? bd_top_tab(root) : -1;
     if (tries) { uint64_t dt = fr - pressed; int moved = dm && cur >= 0 && cur != page; if (!((moved && dt >= 7) || dt >= 24)) return; }
@@ -2373,9 +2374,9 @@ static void ui_mercpg_pump(module_t *m, uint64_t root, uint64_t fr) {
 // the original game writes the shared-page page number (0x397098–0x39714c inside 0x3963e4) = format string 0x7f5630({"SharedStashPage", 15}) → 0x399130(buffer, format, page index, page count) → 0x136e5c(text widget +0x88, buffer, length) → 0xadc434(text widget) re-layout;
 // it used to borrow the original game's shared-page block (SharedStashTabContainer), force it visible and change its text - a violation of "our features do not change the state of the original game's widgets"; changed
 static void pages_text(uint8_t *b, uint64_t tb, int page, int total) {
-    struct { const char *s; uint64_t n; } key = { "SharedStashPage", 15 }; uint64_t fmt = ((uint64_t (*)(void *))(b + 0x7f5630))(&key);
-    char buf[256]; memset(buf, 0, sizeof buf); ((void (*)(void *, uint64_t, int64_t, int64_t))(b + 0x399130))(buf, fmt, page, total);
-    ((void (*)(uint64_t, const char *, uint64_t))(b + 0x136e5c))(tb + 0x88, buf, buf[0] ? strlen(buf) : 0); ((void (*)(uint64_t))(b + 0xadc434))(tb);
+    struct { const char *s; uint64_t n; } key = { "SharedStashPage", 15 }; uint64_t fmt = ((uint64_t (*)(void *))(b + DA(0x7f5630)))(&key);
+    char buf[256]; memset(buf, 0, sizeof buf); ((void (*)(void *, uint64_t, int64_t, int64_t))(b + DA(0x399130)))(buf, fmt, page, total);
+    ((void (*)(uint64_t, const char *, uint64_t))(b + DA(0x136e5c)))(tb + 0x88, buf, buf[0] ? strlen(buf) : 0); ((void (*)(uint64_t))(b + DA(0xadc434)))(tb);
 }
 static int g_bank_tab_keep = -1; static uint64_t g_bank_tab_until;   // 切换前储藏箱停在哪个页签（-1 = 没记）；过了这一帧就不再恢复 | Which tab the stash was on before the switch (-1 = not recorded); no restore once past this frame
 static int ui_touch_or_pad_ready(void) { int dm_padmode_busy(void); return !dm_padmode_busy(); }
@@ -2388,7 +2389,7 @@ static void ui_pages_pump(module_t *m, uint64_t root) {   // 个人页上把自�
     // Stash open during a controller / touch switch: after the UI rebuild the original game restores the tab only to the pages it remembers itself, so one sitting on the sixth page 「编年史」(Chronicle) jumps back to the personal page. The tab is recorded before the switch (dm_ui_cache_mode_leave),
     // and after the rebuild completes, if it differs, it is selected again with the original game's own tab selection function (silently). Voided if the stash has not reappeared within 120 frames
     if (g_bank_tab_keep >= 0 && tabs && ui_touch_or_pad_ready()) { int keep = g_bank_tab_keep; g_bank_tab_keep = -1;
-        int was = TAB_SEL(tabs); if (dm_guest_frame() <= g_bank_tab_until && was != keep) { ((void (*)(uint64_t, int, int))(m->base + 0xad9b80))(tabs, keep, 0); LOG("储藏箱：切换布局后页签从第 %d 个选回第 %d 个（现为 %d）", was, keep, TAB_SEL(tabs)); } }
+        int was = TAB_SEL(tabs); if (dm_guest_frame() <= g_bank_tab_until && was != keep) { ((void (*)(uint64_t, int, int))(m->base + DA(0xad9b80)))(tabs, keep, 0); LOG("储藏箱：切换布局后页签从第 %d 个选回第 %d 个（现为 %d）", was, keep, TAB_SEL(tabs)); } }
     if (!tabs || !pg || !tb) return;
     int tab = TAB_SEL(tabs), cur; int dm_pages_cur(void), dm_pages_count(void); cur = dm_pages_cur(); uint8_t *b = (uint8_t *)m->base;
     ui_move_ours(pg, tab == 0 ? 0 : 99999);   // 矩形 +0x70，改完虚表 +0x10 重排 | Rect +0x70; after changing, vtable +0x10 re-layout
@@ -2451,8 +2452,8 @@ static void ui_safe_pump(module_t *m, uint64_t root, uint64_t fr) {
     int ul0 = atomic_load(&g_safe_l); g_mv_want[MV_SAFE] = dm_uiscreen_ingame() && (u || ul0);   // 条件：在局内且有安全区。出局（退出到前端）全部写回 | Condition: in-game and there is a safe area. On leaving the run (exit to the front end) everything is written back
     if (!g_mv_want[MV_SAFE]) { mv_restore(root, MV_SAFE); return; }
     uint64_t w = ui_panel(root, "AutoMap");
-    if (w && *(uint64_t *)w == (uint64_t)m->base + 0x20c58a0) {   // 微缩放右那一档：面板矩形贴画面右边（x = -宽）；内移 = 再往左 u | The mini-on-the-right mode: the panel rect hugs the right edge of the screen (x = -width); moving inward = a further u to the left
-        int cfg = *(volatile int32_t *)(m->base + 0x2d479f4), mini = *(volatile int32_t *)(m->base + 0x2d5c748); int32_t *rx = (int32_t *)(w + 0x70), ww = *(int32_t *)(w + 0x78);
+    if (w && *(uint64_t *)w == (uint64_t)m->base + DA(0x20c58a0)) {   // 微缩放右那一档：面板矩形贴画面右边（x = -宽）；内移 = 再往左 u | The mini-on-the-right mode: the panel rect hugs the right edge of the screen (x = -width); moving inward = a further u to the left
+        int cfg = *(volatile int32_t *)(m->base + DA(0x2d479f4)), mini = *(volatile int32_t *)(m->base + DA(0x2d5c748)); int32_t *rx = (int32_t *)(w + 0x70), ww = *(int32_t *)(w + 0x78);
         int on = cfg == 2 && mini && ww > 0 && ww < 4000; int32_t x0 = *rx;
         // 内移量从「贴边」（x = -宽）算，不从控件此刻的值算：手柄 / 触屏切换让游戏把界面重建两遍，第二遍建出来的面板矩形带着我们上一遍挪过的值（实跑：-1564 → -2002 之后又 -2002 → -2440），
         // 照「现值当原值」再挪一次，小地图就往左多挪了一个安全区、切回触屏也不回来。所以把原位（贴边）交给 mv_offset，由它按原位 + 内移量写
@@ -2488,10 +2489,10 @@ static void ui_safe_pump(module_t *m, uint64_t root, uint64_t fr) {
 static _Atomic uint64_t g_mapgeom;   // 高 32 位 = 模式（0 没开 / 1 微缩 / 2 全屏），低 32 位 = 每格像素（float 的位） | High 32 bits = mode (0 not open / 1 mini / 2 fullscreen), low 32 bits = pixels per cell (bits of a float)
 static void ui_map_geom_pump(module_t *m, uint64_t root) {
     uint64_t am = ui_panel(root, "AutoMap"); int mode = 0; float cell = 0;
-    if (am && *(uint64_t *)am == (uint64_t)m->base + 0x20c58a0 && *(uint8_t *)(am + 0x50)) {
-        mode = *(volatile int32_t *)(m->base + 0x2d5c748) == 0 ? 2 : 1;
-        float q = ceilf(((float (*)(uint64_t))(m->base + 0x390b38))(am) * *(float *)(am + (mode == 2 ? 0x15a8 : 0x15ac)) * 8) / 8; if (q < 0.125f) q = 0.125f;   // 全屏 / 微缩各一档缩放（0xc0df58 / 0xc0de54；实测 1.0 / 0.5） | One zoom level each for fullscreen / mini (0xc0df58 / 0xc0de54; measured 1.0 / 0.5)
-        cell = q * *(float *)(m->base + 0x2d5e918); }
+    if (am && *(uint64_t *)am == (uint64_t)m->base + DA(0x20c58a0) && *(uint8_t *)(am + 0x50)) {
+        mode = *(volatile int32_t *)(m->base + DA(0x2d5c748)) == 0 ? 2 : 1;
+        float q = ceilf(((float (*)(uint64_t))(m->base + DA(0x390b38)))(am) * *(float *)(am + (mode == 2 ? 0x15a8 : 0x15ac)) * 8) / 8; if (q < 0.125f) q = 0.125f;   // 全屏 / 微缩各一档缩放（0xc0df58 / 0xc0de54；实测 1.0 / 0.5） | One zoom level each for fullscreen / mini (0xc0df58 / 0xc0de54; measured 1.0 / 0.5)
+        cell = q * *(float *)(m->base + DA(0x2d5e918)); }
     uint32_t cb; memcpy(&cb, &cell, 4); atomic_store(&g_mapgeom, (uint64_t)mode << 32 | cb);
 }
 int dm_ui_map_geom(float *cell) { uint64_t v = atomic_load(&g_mapgeom); uint32_t cb = (uint32_t)v; memcpy(cell, &cb, 4); return (int)(v >> 32); }
@@ -2504,7 +2505,7 @@ int dm_ui_map_geom(float *cell) { uint64_t v = atomic_load(&g_mapgeom); uint32_t
 static void ui_boss_pct_pump(module_t *m, uint64_t root) {
     uint64_t panel = ui_panel(root, "HUDMonsterHealth"); if (!panel || !*(uint8_t *)(panel + 0x50)) return;
     uint64_t hp = ui_find(panel, "Health", 1), tx = hp ? ui_find(hp, "TouchBossPct", 1) : 0;
-    if (!tx || *(uint64_t *)hp != (uint64_t)m->base + 0x2089650 || *(uint64_t *)tx != (uint64_t)m->base + 0x20ba4c8) return;
+    if (!tx || *(uint64_t *)hp != (uint64_t)m->base + DA(0x2089650) || *(uint64_t *)tx != (uint64_t)m->base + DA(0x20ba4c8)) return;
     float v = *(float *)(hp + 0x154); if (!(v >= 0 && v <= 1)) return;
     // 自定义页「敌人血条百分比」关掉（boss_pct=0，#237）时写成空字，同原版那里没有字
     // With "Enemy health percentage" off on the Custom page (boss_pct=0, #237) the text becomes empty, as the original shows nothing there
@@ -2513,7 +2514,7 @@ static void ui_boss_pct_pump(module_t *m, uint64_t root) {
     // 字没变不写（同 dm_update.c set_text）；已经是空字时不读它的指针
     // Do not write if the text is unchanged (same as dm_update.c set_text); an empty text's pointer is not read
     if (*(uint64_t *)(tx + 0x90) == (uint64_t)n && (!n || !memcmp(*(const char **)(tx + 0x88), t, (size_t)n))) return;
-    ((void *(*)(uint64_t, const char *, uint64_t))(m->base + 0x136e5c))(tx + 0x88, t, (uint64_t)n); ((void (*)(uint64_t))(m->base + 0xadc434))(tx);
+    ((void *(*)(uint64_t, const char *, uint64_t))(m->base + DA(0x136e5c)))(tx + 0x88, t, (uint64_t)n); ((void (*)(uint64_t))(m->base + DA(0xadc434)))(tx);
 }
 // 来自 hubeiqiao 的 （公开仓库 诊断）
 // 只在半秒采样中状态变化时记录小地图；不写控件或可见位，缺对象也要留下证据。
@@ -2524,10 +2525,10 @@ static map_diag_t g_map_diag; static int g_map_diag_have;
 static int ui_map_diag(module_t *m, uint64_t root) {
     map_diag_t d; memset(&d, 0, sizeof d); dm_hud_info hi; dm_hud_get(&hi); d.valid = hi.valid; d.area = hi.area;
     d.ingame = dm_uiscreen_ingame(); d.load = atomic_load(&g_load_up);
-    d.cfg = *(int32_t *)(m->base + 0x2d479f4); d.mini = *(int32_t *)(m->base + 0x2d5c748);
+    d.cfg = *(int32_t *)(m->base + DA(0x2d479f4)); d.mini = *(int32_t *)(m->base + DA(0x2d5c748));
     dm_ui_rect(&d.ux, &d.uy, &d.uw, &d.uh); dm_screen_real(&d.rw, &d.rh);
     uint64_t am = ui_panel(root, "AutoMap");
-    if (am && *(uint64_t *)am == (uint64_t)m->base + 0x20c58a0) { d.object = am; d.visible = *(uint8_t *)(am + 0x50);
+    if (am && *(uint64_t *)am == (uint64_t)m->base + DA(0x20c58a0)) { d.object = am; d.visible = *(uint8_t *)(am + 0x50);
         d.x = *(int32_t *)(am + 0x70); d.y = *(int32_t *)(am + 0x74); d.w = *(int32_t *)(am + 0x78); d.h = *(int32_t *)(am + 0x7c); }
     if (g_map_diag_have && !memcmp(&d, &g_map_diag, sizeof d)) return 0;
     int rebuilt = !g_map_diag_have || d.object != g_map_diag.object; memcpy(&g_map_diag, &d, sizeof d); g_map_diag_have = 1;
@@ -2537,7 +2538,7 @@ static int ui_map_diag(module_t *m, uint64_t root) {
 static void ui_minimap_pump(module_t *m, uint64_t root, int W, int H, uint64_t fr) {
     static uint64_t next; if (fr < next) return; next = fr + 30;
     ui_map_diag(m, root);
-    uint64_t w = ui_panel(root, "AutoMap"); if (!w || *(uint64_t *)w != (uint64_t)m->base + 0x20c58a0) return;
+    uint64_t w = ui_panel(root, "AutoMap"); if (!w || *(uint64_t *)w != (uint64_t)m->base + DA(0x20c58a0)) return;
     int32_t x = *(int32_t *)(w + 0x70), y = *(int32_t *)(w + 0x74), ww = *(int32_t *)(w + 0x78), hh = *(int32_t *)(w + 0x7c); float sc = *(float *)(w + 0x80);
     if (ww <= 0 || hh <= 0 || ww > 4000 || hh > 2160 || !(sc > 0.1f && sc < 10)) return;
     double u = H / 2160.0, x0 = (x < 0 ? W + x * u : x * u), y0 = y * u, x1 = x0 + ww * sc * u, y1 = y0 + hh * sc * u;   // x 为负 = 从画面右边往左量 | Negative x = measured leftward from the right edge of the screen
@@ -2584,7 +2585,7 @@ static int ui_widget_center(uint64_t t, int w, int h, float *nx, float *ny) {
 static void ui_watch_pump(void) {   // 主线程，每帧；只在盯着的时候干活 | Main thread, every frame; only does work while watching something
     if (!atomic_load(&g_wn_on)) return;
     module_t *m = main_module(); if (!m) return;
-    int32_t w = *(int32_t *)(m->base + 0x211da38), h = *(int32_t *)(m->base + 0x211da3c); uint64_t root = 0; memcpy(&root, m->base + 0x2f05458, 8);
+    int32_t w = *(int32_t *)(m->base + DA(0x211da38)), h = *(int32_t *)(m->base + DA(0x211da3c)); uint64_t root = 0; memcpy(&root, m->base + DA(0x2f05458), 8);
     if (w <= 0 || h <= 0 || !root) return;
     uint64_t p = g_wn[1][0] ? vis_find(root, g_wn[1], 0) : root, t = p ? vis_find(p, g_wn[0], 0) : 0;
     if (!t) { atomic_store(&g_wn_pos, 0); return; }
@@ -2778,7 +2779,7 @@ static int root_panel_shown(uint64_t root, const char *name) {
     return 0;
 }
 int dm_ui_panel_shown(const char *name) {   // 游戏主线程（界面消息回调里也可调）：这个面板此刻在游戏面板树里可见（界面根的直接子、有看得见的叶子） | Game main thread (also callable from UI message callbacks): this panel is currently visible in the game's panel tree (a direct child of the UI root with a visible leaf)
-    module_t *m = main_module(); uint64_t root = 0; if (m) memcpy(&root, m->base + 0x2f05458, 8);
+    module_t *m = main_module(); uint64_t root = 0; if (m) memcpy(&root, m->base + DA(0x2f05458), 8);
     return root && name && name[0] && root_panel_shown(root, name);
 }
 // 按名字找面板：只看界面根（PanelManager）的直接子控件。面板都是界面根的直接子控件（LoadPanel 挂上、UnloadPanel / UnloadAll 摘掉），
@@ -2884,7 +2885,7 @@ static int ui_touch_mode(void);
 // so it is estimated from the text: lines = newlines + 1, 0.038 × screen height per line, top and bottom margins 0.03 × screen height (calibrated on a Mac 16:10 screenshot: a 15-line description takes 515 in a 900-high UI);
 // horizontally centered on the target center line with half width 0.25 × screen height (wider than the widest measured line; better to give more room); vertically as in the original game: below the target if it fits, otherwise above. UI coordinates (same system as the submit arguments)
 static void tip_note(const uint64_t *regs) {
-    module_t *m = main_module(); if (!m) return; int H = *(int32_t *)(m->base + 0x211da3c); const char *txt = (const char *)(uintptr_t)regs[1]; if (H <= 0 || !txt) return;
+    module_t *m = main_module(); if (!m) return; int H = *(int32_t *)(m->base + DA(0x211da3c)); const char *txt = (const char *)(uintptr_t)regs[1]; if (H <= 0 || !txt) return;
     int n = 1; for (const char *c = txt; *c && n < 64; c++) n += *c == '\n';
     int tx = (int32_t)regs[2], ty = (int32_t)(regs[2] >> 32), tw = (int32_t)regs[3], th = (int32_t)(regs[3] >> 32), bh = (int)lroundf((0.038f * n + 0.03f) * H), hw = H / 4, cx = tx + tw / 2;
     int below = ty + th + bh <= H, y0 = below ? ty + th : ty - bh;
@@ -2895,11 +2896,11 @@ void dm_ui_tooltip_obs(const uint64_t *regs) { tip_dock(regs); tip_note(regs); }
 static void tip_dock(const uint64_t *regs) {
     static int force = -2; if (force == -2) { const char *e = getenv("DM_TEST_TIPDOCK"); force = e ? atoi(e) : -1; }
     if (force == 0 || (force < 0 && !ui_touch_mode())) return;
-    module_t *m = main_module(); uint64_t root = 0; if (!m) return; memcpy(&root, m->base + 0x2f05458, 8); if (!root) return;
+    module_t *m = main_module(); uint64_t root = 0; if (!m) return; memcpy(&root, m->base + DA(0x2f05458), 8); if (!root) return;
     if (atomic_load(&g_pstate) & (DM_PS_BANK | DM_PS_VENDOR | DM_PS_IMBUE | DM_PS_CUBE | DM_PS_VAULT | DM_PS_DEAD)) return;
     if (!ui_panel(root, "PlayerInventoryExpansionLayout") || ui_panel(root, "HirelingInventoryPanel")) return;
     dm_cursor_item_info ci; if (!dm_cursor_item(&ci)) return;
-    int W = *(int32_t *)(m->base + 0x211da38), H = *(int32_t *)(m->base + 0x211da3c); if (W <= 0 || H <= 0) return;
+    int W = *(int32_t *)(m->base + DA(0x211da38)), H = *(int32_t *)(m->base + DA(0x211da3c)); if (W <= 0 || H <= 0) return;
     int tx = (int32_t)regs[2], tw = (int32_t)regs[3], off = (int)lroundf(0.617f * H); if (W / 2 - off < H / 10) return;   // 空板贴到屏幕边（比 16:9 还窄的屏）就不挪 | If the side panel would touch the screen edge (screens narrower than 16:9), do not move the box
     int left = tx + tw / 2 >= W / 2, cx = left ? W / 2 - off : W / 2 + off, y = (int)(0.117f * H);
     uint64_t *r = (uint64_t *)(uintptr_t)regs;   // 门只回写 x0–x8：改 x2 / x3 | the gate writes back only x0-x8: change x2 / x3
@@ -2921,12 +2922,12 @@ void dm_ui_mouse_pump(void) {   // 游戏取手柄处调（hle_hid fill，主线
     if (fr == last_frame) return;
     (void)dm_ui_gen();   // 每帧核一次顶层面板（界面代号）：卸掉又在同一地址建出新面板的那种，隔帧才核会漏 | Check the top-level panels (UI generation) once per frame: a panel unloaded and rebuilt at the same address would be missed by checking every other frame
     ui_watch_pump();
-    { module_t *pm0 = main_module(); uint64_t pr = 0; if (pm0) memcpy(&pr, pm0->base + 0x2f05458, 8); if (pr) { ui_panel_heal(pr, fr); ui_panel_state_pump(pr); } }
+    { module_t *pm0 = main_module(); uint64_t pr = 0; if (pm0) memcpy(&pr, pm0->base + DA(0x2f05458), 8); if (pr) { ui_panel_heal(pr, fr); ui_panel_state_pump(pr); } }
     // 设置页盖在功能页上面：点顶部页签要先按返回键退出设置页，再切页签（否则底下的页在换、设置页一直盖着）。
     // 有未应用的改动时返回键会弹「是否应用」的确认框——0.6 秒后设置页还在，就不切了，留给玩家答确认框
     // The settings page covers the function pages: tapping a top tab must first press back to exit the settings page and then switch tabs (otherwise the page underneath changes while the settings page stays on top).
     // With unapplied changes the back button pops up the 「是否应用」(Apply changes?) confirmation box -- if the settings page is still there after 0.6 seconds, do not switch and leave the confirmation box for the player to answer
-    { static int st; static uint64_t at; uint64_t sb = atomic_load(&g_set_back_at); module_t *sm = main_module(); uint64_t hroot = 0; if (sm) memcpy(&hroot, sm->base + 0x2f05458, 8);
+    { static int st; static uint64_t at; uint64_t sb = atomic_load(&g_set_back_at); module_t *sm = main_module(); uint64_t hroot = 0; if (sm) memcpy(&hroot, sm->base + DA(0x2f05458), 8);
       if (sb && fr >= sb) { atomic_store(&g_set_back_at, 0); ui_auto_key(DM_BTN_B); }
       { uint64_t qb = atomic_load(&g_speech_back_at); if (qb && fr >= qb) { atomic_store(&g_speech_back_at, 0); uint64_t qp = hroot ? ui_find(hroot, "QuestLogPanelExpansion", 1) : 0; if (qp && *(uint8_t *)(qp + 0x50)) ui_auto_key(DM_BTN_B); } }
       if ((atomic_load(&g_tab_left) > 0 || atomic_load(&g_tab_direct)) && atomic_load(&g_tab_top) == 1) { uint64_t sp = hroot ? ui_find(hroot, "SettingsPanel", 1) : 0; int open = sp && *(uint8_t *)(sp + 0x50);
@@ -2935,15 +2936,15 @@ void dm_ui_mouse_pump(void) {   // 游戏取手柄处调（hle_hid fill，主线
       else if (!atomic_load(&g_tab_left) && !atomic_load(&g_tab_direct)) st = 0;
       if (atomic_exchange(&g_tab_direct, 0) && sm && hroot) {   // 直接切：页签条还在界面树里、可见、还是页签条类，才调 | direct switch: called only if the tab bar is still in the UI tree, visible, and still of the tab bar class
           uint64_t gw = dm_wref_get(&g_tab_ref), tw = gw && ui_has(hroot, gw, 0) ? gw : 0, us = ui_find(hroot, "UISwitcher", 0); int d = atomic_load(&g_tab_delta);
-          if (!strcmp(g_tab_name, "UISwitcherTabs") && us && *(uint8_t *)(us + 0x50) && *(uint64_t *)(*(uint64_t *)us + 0x28) == (uint64_t)sm->base + 0x404fd8) {
+          if (!strcmp(g_tab_name, "UISwitcherTabs") && us && *(uint8_t *)(us + 0x50) && *(uint64_t *)(*(uint64_t *)us + 0x28) == (uint64_t)sm->base + DA(0x404fd8)) {
               // 顶部功能页（任务日志 … 选项）：页面是功能页面板 UISwitcher 自己换的，页签条的切页消息它不接。它接 L / R（消息处理 main+0x404fd8 的 0x4052a8 / 0x4052d4 两支）
               // 都是算出「当前页 ± 1」再调 main+0x405898(面板, 目标页, 方向)；这里直接把目标页给它，一步到位。当前页 +0x1b8、页数 +0x188
               // Top function pages (quest log ... options): the pages are switched by the function page panel UISwitcher itself, and it does not take the tab bar's page-switch message. It takes L / R (the two branches 0x4052a8 / 0x4052d4 of message handler main+0x404fd8),
               // both of which compute "current page ± 1" and then call main+0x405898(panel, target page, direction); here the target page is given to it directly, in one step. Current page +0x1b8, page count +0x188
               int cur = *(int32_t *)(us + 0x1b8), n = *(int32_t *)(us + 0x188), to = g_tab_k; if (to < 0) to = 0; if (n > 0 && to >= n) to = n - 1;   // 页号 = 页签的第 K 个（隐藏的佣兵页也占一页），不能用可见页签数推：没佣兵时从选项往回点物品栏会多走一页 | page number = the Kth tab (the hidden mercenary page also takes up a page); it cannot be derived from the visible tab count: without a mercenary, tapping back from options to the inventory panel would go one page too far
-              ((void (*)(uint64_t, int, int))(sm->base + 0x405898))(us, to, d > 0); LOG("界面页签：功能页第 %d → 第 %d 页（直接切，现为 %d）", cur, to, *(int32_t *)(us + 0x1b8)); }
-          else if (tw && *(uint64_t *)tw == (uint64_t)sm->base + 0x20ba3a8 && *(uint8_t *)(tw + 0x50)) { int was = TAB_SEL(tw);
-              ((void (*)(uint64_t, int, int))(sm->base + 0xad9b80))(tw, g_tab_k, 1); LOG("界面页签：「%s」第 %d → 第 %d 个（直接选中，现为 %d）", g_tab_name, was, g_tab_k, TAB_SEL(tw)); }
+              ((void (*)(uint64_t, int, int))(sm->base + DA(0x405898)))(us, to, d > 0); LOG("界面页签：功能页第 %d → 第 %d 页（直接切，现为 %d）", cur, to, *(int32_t *)(us + 0x1b8)); }
+          else if (tw && *(uint64_t *)tw == (uint64_t)sm->base + DA(0x20ba3a8) && *(uint8_t *)(tw + 0x50)) { int was = TAB_SEL(tw);
+              ((void (*)(uint64_t, int, int))(sm->base + DA(0xad9b80)))(tw, g_tab_k, 1); LOG("界面页签：「%s」第 %d → 第 %d 个（直接选中，现为 %d）", g_tab_name, was, g_tab_k, TAB_SEL(tw)); }
           else LOG("【红】界面页签：页签条「%s」已不在 / 不可见，这次不切", g_tab_name);
           dm_wref_set(&g_tab_ref, 0); atomic_store(&g_tab_have, 0); } }
     ui_hire_focus_pump();
@@ -2951,24 +2952,24 @@ void dm_ui_mouse_pump(void) {   // 游戏取手柄处调（hle_hid fill，主线
         else { uint64_t th = atomic_exchange(&g_tab_then, 0);
             // 对话菜单：按确认键之前核一遍菜单自己记的选中行是不是点的那一行；不是就补挪（至多两轮），还不对就不按——宁可这一下没反应，也不替玩家选错项
             // Dialog menu: before pressing confirm, check whether the selected row the menu itself records is the row that was tapped; if not, move again to correct it (at most two rounds), and if still wrong do not press -- better for this tap to do nothing than to pick the wrong entry for the player
-            if (th == DM_BTN_A && atomic_load(&g_tab_top) == 3) { static int fix; int want = atomic_load(&g_menu_want), sel = -1; module_t *mm = main_module(); uint64_t rt = 0; if (mm) memcpy(&rt, mm->base + 0x2f05458, 8);
+            if (th == DM_BTN_A && atomic_load(&g_tab_top) == 3) { static int fix; int want = atomic_load(&g_menu_want), sel = -1; module_t *mm = main_module(); uint64_t rt = 0; if (mm) memcpy(&rt, mm->base + DA(0x2f05458), 8);
                 uint64_t pn = rt ? ui_find(rt, "NpcDialogPanel", 0) : 0, ae = pn ? ui_find(pn, "ActiveElements", 0) : 0, ct = ae ? ui_find(ae, "Container", 0) : 0;
                 if (want >= 0 && ct && npc_menu_sel(pn, ct, &sel) && sel != want) {
                     if (fix < 2) { fix++; int d = want - sel; atomic_store(&g_tab_then, DM_BTN_A); atomic_store(&g_tab_mask, d > 0 ? DM_BTN_DOWN : DM_BTN_UP); atomic_store(&g_tab_left, d > 0 ? d : -d); LOG("界面对话菜单：按确认前选中行是 %d、要的是 %d，补挪 %+d 行", sel, want, d); th = 0; }
                     else { LOG("【红】界面对话菜单：补挪两轮后选中行仍是 %d（要 %d），这一下不按确认", sel, want); th = 0; fix = 0; } }
                 else fix = 0; }
             if (th) { ui_auto_key(th); tnext = fr + 8; } } } }
-    { module_t *pm = main_module(); uint64_t proot = 0; if (pm) { memcpy(&proot, pm->base + 0x2f05458, 8); int32_t pw = *(int32_t *)(pm->base + 0x211da38), phh = *(int32_t *)(pm->base + 0x211da3c);
-        static uint64_t pf = UINT64_MAX; if (proot && pw > 0 && phh > 0 && pf != fr) { pf = fr; { static int dd; const char *dn; if (!dd && (dn = getenv("DM_UI_DUMP")) && atomic_load(&g_taps_base) && fr >= atomic_load(&g_taps_base) + (getenv("DM_UI_DUMP_AT") ? atoi(getenv("DM_UI_DUMP_AT")) : 45)) { dd = 1; ui_dump(proot, 0, dn, 0, pm); } } int tm = ui_touch_mode(); if (tm) ui_wtap_pump(pm, proot, pw, phh); if (tm) ui_long_pump(); ui_target_pump(pm, fr); if (tm) ui_use_pump(); if (tm) ui_buy_pump(pw, phh); ui_item_pump(proot, pw, phh); ui_ptr_pump(pm, proot, pw, phh); if (tm) ui_drag_pump(pm, proot, pw, phh); UI_MOUSE_ITEM_PUMPS(pm, proot, pw, phh); { int lu = atomic_load(&g_load_up); dm_uiscreen_set_ingame(ui_panel(proot, "HUDPanel") && !(lu < 0 ? ui_find(proot, "LoadScreenPanel", 0) != 0 : lu)); } ui_safe_pump(pm, proot, fr); ui_lift_pump(proot, fr); ui_note_dock_pump(proot); ui_trove_tabs_pump(pm, proot, fr); ui_minimap_pump(pm, proot, pw, phh, fr); ui_map_pump(pm, proot); ui_map_geom_pump(pm, proot); ui_boss_pct_pump(pm, proot); ui_npcdlg_pump(proot); ui_map_center(pm, proot, *(volatile int32_t *)(pm->base + 0x2d5c748)); if (tm) ui_bind_pump(proot, fr); if (tm) swaptab_pump(proot); if (tm) ui_mercpg_pump(pm, proot, fr); ui_widestash_pump(proot); mv_audit_pump(proot, fr); ui_pages_pump(pm, proot); } } }
+    { module_t *pm = main_module(); uint64_t proot = 0; if (pm) { memcpy(&proot, pm->base + DA(0x2f05458), 8); int32_t pw = *(int32_t *)(pm->base + DA(0x211da38)), phh = *(int32_t *)(pm->base + DA(0x211da3c));
+        static uint64_t pf = UINT64_MAX; if (proot && pw > 0 && phh > 0 && pf != fr) { pf = fr; { static int dd; const char *dn; if (!dd && (dn = getenv("DM_UI_DUMP")) && atomic_load(&g_taps_base) && fr >= atomic_load(&g_taps_base) + (getenv("DM_UI_DUMP_AT") ? atoi(getenv("DM_UI_DUMP_AT")) : 45)) { dd = 1; ui_dump(proot, 0, dn, 0, pm); } } int tm = ui_touch_mode(); if (tm) ui_wtap_pump(pm, proot, pw, phh); if (tm) ui_long_pump(); ui_target_pump(pm, fr); if (tm) ui_use_pump(); if (tm) ui_buy_pump(pw, phh); ui_item_pump(proot, pw, phh); ui_ptr_pump(pm, proot, pw, phh); if (tm) ui_drag_pump(pm, proot, pw, phh); UI_MOUSE_ITEM_PUMPS(pm, proot, pw, phh); { int lu = atomic_load(&g_load_up); dm_uiscreen_set_ingame(ui_panel(proot, "HUDPanel") && !(lu < 0 ? ui_find(proot, "LoadScreenPanel", 0) != 0 : lu)); } ui_safe_pump(pm, proot, fr); ui_lift_pump(proot, fr); ui_note_dock_pump(proot); ui_trove_tabs_pump(pm, proot, fr); ui_minimap_pump(pm, proot, pw, phh, fr); ui_map_pump(pm, proot); ui_map_geom_pump(pm, proot); ui_boss_pct_pump(pm, proot); ui_npcdlg_pump(proot); ui_map_center(pm, proot, *(volatile int32_t *)(pm->base + DA(0x2d5c748))); if (tm) ui_bind_pump(proot, fr); if (tm) swaptab_pump(proot); if (tm) ui_mercpg_pump(pm, proot, fr); ui_widestash_pump(proot); mv_audit_pump(proot, fr); ui_pages_pump(pm, proot); } } }
     if (atomic_load(&g_fe_name_open) && atomic_load(&g_ut_phase) == 2) {   // 起名页：点输入框（底板 / 文本框）= 重新弹系统键盘，不发鼠标点击 | naming page: tapping the input box (backplate / text box) = pop up the system keyboard again, no mouse click is sent
-        module_t *nm = main_module(); uint64_t nroot = 0; if (nm) memcpy(&nroot, nm->base + 0x2f05458, 8); uint64_t pn = nroot ? ui_find(nroot, "CharacterCreateNamePanel", 0) : 0;
-        if (pn && nm) { int32_t w = *(int32_t *)(nm->base + 0x211da38), h = *(int32_t *)(nm->base + 0x211da3c); uint64_t v = atomic_load(&g_ut_xy);
+        module_t *nm = main_module(); uint64_t nroot = 0; if (nm) memcpy(&nroot, nm->base + DA(0x2f05458), 8); uint64_t pn = nroot ? ui_find(nroot, "CharacterCreateNamePanel", 0) : 0;
+        if (pn && nm) { int32_t w = *(int32_t *)(nm->base + DA(0x211da38)), h = *(int32_t *)(nm->base + DA(0x211da3c)); uint64_t v = atomic_load(&g_ut_xy);
             uint64_t xy = (uint64_t)(uint32_t)(int)(((v >> 16) & 0xffff) / 65535.0 * w) | ((uint64_t)(uint32_t)(int)((v & 0xffff) / 65535.0 * h) << 32);
             static const char *box[] = { "InputBackplate", "InputBackground", "InputText" };
             for (int i = 0; i < 3; i++) { uint64_t b = ui_find(pn, box[i], 0); if (b && (((int (*)(uint64_t, uint64_t))*(uint64_t *)(*(uint64_t *)b + 0x48))(b, xy) & 1)) { atomic_store(&g_ut_phase, 0); atomic_store(&g_fe_name_tap, 1); break; } } } }
-    if (atomic_load(&g_del_q) && !atomic_load(&g_del_hold)) { module_t *dm = main_module(); uint64_t droot = 0; if (dm) memcpy(&droot, dm->base + 0x2f05458, 8);
+    if (atomic_load(&g_del_q) && !atomic_load(&g_del_hold)) { module_t *dm = main_module(); uint64_t droot = 0; if (dm) memcpy(&droot, dm->base + DA(0x2f05458), 8);
         uint64_t modal = droot ? ui_find(droot, "DeleteCharacterModal", 0) : 0, yes = modal ? ui_find(modal, "Confirm", 0) : 0;
-        if (yes && dm) { int32_t w = *(int32_t *)(dm->base + 0x211da38), h = *(int32_t *)(dm->base + 0x211da3c); uint64_t v = atomic_load(&g_ut_xy);
+        if (yes && dm) { int32_t w = *(int32_t *)(dm->base + DA(0x211da38)), h = *(int32_t *)(dm->base + DA(0x211da3c)); uint64_t v = atomic_load(&g_ut_xy);
             uint64_t xy = (uint64_t)(uint32_t)(int)(((v >> 16) & 0xffff) / 65535.0 * w) | ((uint64_t)(uint32_t)(int)((v & 0xffff) / 65535.0 * h) << 32);
             uint64_t fn = *(uint64_t *)(*(uint64_t *)yes + 0x48);
             if (((int (*)(uint64_t, uint64_t))fn)(yes, xy) & 1) { atomic_store(&g_del_hold, 1); atomic_store(&g_ut_phase, 0); LOG("前端路径：删除角色弹窗按住「是」→ 按住 A 到松手"); }
@@ -2982,14 +2983,14 @@ void dm_ui_mouse_pump(void) {   // 游戏取手柄处调（hle_hid fill，主线
     int ph = atomic_load(&g_ut_phase); if (!ph) return;
     last_frame = fr;
     module_t *m = main_module(); if (!m) return;
-    int32_t width = *(int32_t *)(m->base + 0x211da38), height = *(int32_t *)(m->base + 0x211da3c);
-    uint64_t root = 0; memcpy(&root, m->base + 0x2f05458, 8);
+    int32_t width = *(int32_t *)(m->base + DA(0x211da38)), height = *(int32_t *)(m->base + DA(0x211da3c));
+    uint64_t root = 0; memcpy(&root, m->base + DA(0x2f05458), 8);
     if (width <= 0 || height <= 0 || !root) return;
     uint64_t r = atomic_load(&g_ut_xy);
     int x = (int)(((r >> 16) & 0xffff) / 65535.0 * width), y = (int)((r & 0xffff) / 65535.0 * height); if (x >= width) x = width - 1; if (y >= height) y = height - 1;
     if (atomic_load(&g_fe_opt_open)) { uint64_t bw = ui_find(root, "TouchBliss", 0);
         if (bw) { int on = *(int32_t *)(bw + 0x6e8) == 4; if (atomic_exchange(&g_fe_bliss, on) != on) { LOG("前端路径：极乐世界 %s", on ? "勾上" : "取消"); dm_elysium_arm(on); }
-            int32_t vw = *(int32_t *)(m->base + 0x211da38), vh = *(int32_t *)(m->base + 0x211da3c);
+            int32_t vw = *(int32_t *)(m->base + DA(0x211da38)), vh = *(int32_t *)(m->base + DA(0x211da3c));
             if (ph && vh > 0 && !atomic_load(&g_fe_confirm_open) && y > BLISS_Y0 * vh / 2160 && y < BLISS_Y1 * vh / 2160) { x = vw / 2 + (-1551 + 35) * vh / 2160; y = (1330 + 33) * vh / 2160; } } }   // 这一行里点哪都算点勾选框（悬停那几拍也要挪：控件没被悬停过不收点击） | a tap anywhere in this row counts as tapping the checkbox (the hover ticks must be moved too: a widget that has never been hovered does not accept clicks)
     static uint64_t h_mv, h_dn, h_up; if (!h_mv) { h_mv = ui_hash("MouseMove"); h_dn = ui_hash("LeftMouseButtonDown"); h_up = ui_hash("LeftMouseButtonUp"); }
     static int logged;
@@ -3012,8 +3013,8 @@ void dm_ui_mouse_pump(void) {   // 游戏取手柄处调（hle_hid fill，主线
         uint64_t pn = ui_find(root, "CharacterCreatePanel", 0), xy = (uint64_t)(uint32_t)x | ((uint64_t)(uint32_t)y << 32), ws[8]; int hit = -1;
         for (int i = 0; pn && i < 8; i++) { ws[i] = ui_find(pn, k_cc_class[i], 0); if (ws[i] && hit < 0 && (((int (*)(uint64_t, uint64_t))*(uint64_t *)(*(uint64_t *)ws[i] + 0x48))(ws[i], xy) & 1)) hit = i; }
         for (int i = 0; pn && hit >= 0 && i < 8; i++) if (i != hit && ws[i] && *(int32_t *)(ws[i] + 0x13f4) == 1) {
-            ((void (*)(uint64_t, int))(m->base + 0xc2cf24))(ws[i], 3); static int lg; if (lg++ < 12) LOG("前端路径：职业选择页改选 %s → 让出列中的 %s 归队", k_cc_class[hit], k_cc_class[i]); }
-        if (pn && hit >= 0 && ws[hit] && *(int32_t *)(ws[hit] + 0x13f4) == 3) ((void (*)(uint64_t, int))(m->base + 0xc2cf24))(ws[hit], 0);   // 被点的这位还在归队途中：先回到待机，游戏才收这次点击 | the one tapped is still on its way back to the lineup: return it to idle first, and only then does the game accept this click
+            ((void (*)(uint64_t, int))(m->base + DA(0xc2cf24)))(ws[i], 3); static int lg; if (lg++ < 12) LOG("前端路径：职业选择页改选 %s → 让出列中的 %s 归队", k_cc_class[hit], k_cc_class[i]); }
+        if (pn && hit >= 0 && ws[hit] && *(int32_t *)(ws[hit] + 0x13f4) == 3) ((void (*)(uint64_t, int))(m->base + DA(0xc2cf24)))(ws[hit], 0);   // 被点的这位还在归队途中：先回到待机，游戏才收这次点击 | the one tapped is still on its way back to the lineup: return it to idle first, and only then does the game accept this click
     }
     // 任务日志（#198，见 g_qt_arm）：按下之前分类。空处：对白播着就改点正在播的任务（挪过去后照常先悬停两帧），否则不点
     // Quest log (#198, see g_qt_arm): classify before the press. Empty space: while a dialogue plays, retarget to the quest being played (after moving it hovers two frames first as usual), otherwise no click
@@ -3101,7 +3102,7 @@ static void rs_on_uimsg(const char *cat, const char *act, const char *arg);   //
 // and if it differs, set back with the original game's "set current character" main+0x7fe32c(index) and the refresh sent once more. The list / selected slot are paired by [main+0x2d7badc] (same as the one-tap restart section below); the character name is at record +0x10
 static char g_sel_name[17]; static uint64_t g_sel_fr;
 static const char *sel_cur(uint8_t *b, const char *want, int64_t *at) {   // 当前选中角色的名字；want 非空时顺带在列表里找它的下标 | Name of the currently selected character; when want is non-empty, also find its index in the list
-    int mode = *(int32_t *)(b + 0x2d7badc) != 1; uint8_t *lv = b + (mode ? 0x2d710f0 : 0x2d71108), *slot = b + (mode ? 0x2d7b950 : 0x2d7b960);
+    int mode = *(int32_t *)(b + DA(0x2d7badc)) != 1; uint8_t *lv = b + DA(mode ? 0x2d710f0 : 0x2d71108), *slot = b + DA(mode ? 0x2d7b950 : 0x2d7b960);
     uint64_t arr = *(uint64_t *)lv, n = *(uint64_t *)(lv + 8), cur = *(uint64_t *)slot; const char *nm = NULL; if (at) *at = -1;
     for (uint64_t i = 0; arr && i < n && i < 256; i++) { uint64_t e = *(uint64_t *)(arr + 8 * i); if (!e) continue;
         if (i == cur && slot[8]) nm = (const char *)(e + 0x10); if (want && at && *at < 0 && !strncmp((const char *)(e + 0x10), want, 16)) *at = (int64_t)i; }
@@ -3115,7 +3116,7 @@ static void sel_keep(const char *cat, const char *act) {
     int64_t at; const char *nm = sel_cur(b, g_sel_name, &at); char want[17]; strlcpy(want, g_sel_name, sizeof want); g_sel_name[0] = 0;
     if (nm && !strncmp(nm, want, 16)) return;
     if (at < 0) { LOG("【红】选角：确认的角色「%s」不在重排后的列表里，当前是「%s」，不动", want, nm ? nm : ""); return; }
-    ((void (*)(int))(b + 0x7fe32c))((int)at); fe_send("MainMenuHD", "UpdateCharacterInfo", "");
+    ((void (*)(int))(b + DA(0x7fe32c)))((int)at); fe_send("MainMenuHD", "UpdateCharacterInfo", "");
     LOG("选角：确认的是「%s」，原版重排后当前成了「%s」（被选者没排到第一行）→ 已按名字设回第 %lld 行", want, nm ? nm : "", (long long)at);
 }
 void dm_ui_on_uimsg(const char *cat, const char *act, const char *arg) {
@@ -3126,11 +3127,11 @@ void dm_ui_on_uimsg(const char *cat, const char *act, const char *arg) {
     else if (!strcmp(act, "SelectTab") || !strcmp(act, "ActivateTab")) mv_audit_arm("切页签");
     else if (!strcmp(cat, "FrontEndNavigation") && !strcmp(act, "ToFrontEnd")) mv_audit_arm("退出到前端");
     if (!strcmp(cat, "PanelManager") && arg && !strcmp(arg, "LoadScreenPanel") && (!strcmp(act, "OpenPanel") || !strcmp(act, "UnloadPanel"))) { int up = act[0] == 'O'; atomic_store(&g_load_up, up);
-        module_t *pm = main_module(); uint64_t root = 0; if (pm) memcpy(&root, pm->base + 0x2f05458, 8);
+        module_t *pm = main_module(); uint64_t root = 0; if (pm) memcpy(&root, pm->base + DA(0x2f05458), 8);
         if (root) { dm_uiscreen_set_ingame(!up && ui_find(root, "HUDPanel", 0)); g_lift_next = 0; ui_lift_pump(root, 0); } }
     { int ex = (!strcmp(cat, "PausePanelMessage") && !strcmp(act, "ExitGame")) || (!strcmp(cat, "FrontEndNavigation") && !strcmp(act, "ToFrontEnd")),
           ld = !strcmp(cat, "PanelManager") && arg && !strcmp(arg, "LoadScreenPanel") && !strcmp(act, "OpenPanel");
-      if (ex || ld) { module_t *pm = main_module(); uint64_t root = 0; if (pm) memcpy(&root, pm->base + 0x2f05458, 8); if (ex) g_nd_hold = 1;   // 提示框停靠：停靠条件结束，当场写回原值 | notice docking: the docking condition ended, write the original value back on the spot
+      if (ex || ld) { module_t *pm = main_module(); uint64_t root = 0; if (pm) memcpy(&root, pm->base + DA(0x2f05458), 8); if (ex) g_nd_hold = 1;   // 提示框停靠：停靠条件结束，当场写回原值 | notice docking: the docking condition ended, write the original value back on the spot
           note_dock_restore(root, ex ? (act[0] == 'E' ? "保存并退出" : "回到前端") : "读取画面（切场景）"); } }
     if (!strcmp(cat, "ProgressionMessage") && !strcmp(act, "PlayVideo")) atomic_store(&g_map_movie, 1);   // 过场开播 / 播完（含按键跳过）、出局：见 ui_map_pump | Cutscene starts / ends (skipping included), leaving the run: see ui_map_pump
     else if ((!strcmp(cat, "Cinematics") && !strcmp(act, "MovieComplete")) || (!strcmp(cat, "FrontEndNavigation") && !strcmp(act, "ToFrontEnd"))) atomic_store(&g_map_movie, 0);
@@ -3216,7 +3217,7 @@ uint64_t dm_ui_auto_buttons(void) { return (dm_guest_frame() < atomic_load(&g_fe
 static void fe_key(uint64_t mask) { atomic_store(&g_fe_key_mask, mask); atomic_store(&g_fe_key_until, dm_guest_frame() + 3); }
 static void ui_auto_key(uint64_t mask) { fe_key(mask); }
 static void fe_send(const char *cat, const char *act, const char *arg) {
-    module_t *m = main_module(); uint64_t root = 0; if (!m) return; memcpy(&root, m->base + 0x2f05458, 8); if (!root) return;
+    module_t *m = main_module(); uint64_t root = 0; if (!m) return; memcpy(&root, m->base + DA(0x2f05458), 8); if (!root) return;
     static char payload[64]; static uint64_t msg[8]; memset(payload, 0, sizeof payload); strlcpy(payload, arg, sizeof payload);
     memset(msg, 0, sizeof msg); msg[0] = ui_hash(cat); msg[1] = ui_hash(act); msg[2] = (uint64_t)payload; msg[3] = 1; msg[4] = 1;
     uint64_t vt = 0, fn = 0; memcpy(&vt, (void *)root, 8); memcpy(&fn, (void *)(vt + 0x28), 8);
@@ -3264,13 +3265,13 @@ static void rs_pump(void) {   // 取手柄处（游戏主线程）每次调 | ca
       else if (e == 2 && fr - g_rs_ext_f > 30) { atomic_store(&g_rs_ext, 0); g_rs_req = 1; } }
     if (g_rs_req) { g_rs_req = 0; if (atomic_load(&g_rs) != RS_IDLE) return;
         int dm_diag_difficulty(void); module_t *m = main_module(); uint8_t *b = m ? (uint8_t *)m->base : NULL; int d = dm_diag_difficulty();
-        uint64_t pl = b ? ((uint64_t (*)(uint32_t))(b + 0x45f9d0))(*(uint32_t *)(b + 0x2d20e4c)) : 0, pd = pl ? *(uint64_t *)(pl + 0x10) : 0;   // 客户端玩家单位，玩家数据开头即名字（同 dm_elysium.c） | client player unit; the player data starts with the name (same as dm_elysium.c)
+        uint64_t pl = b ? ((uint64_t (*)(uint32_t))(b + DA(0x45f9d0)))(*(uint32_t *)(b + DA(0x2d20e4c))) : 0, pd = pl ? *(uint64_t *)(pl + 0x10) : 0;   // 客户端玩家单位，玩家数据开头即名字（同 dm_elysium.c） | client player unit; the player data starts with the name (same as dm_elysium.c)
         if (d < 0 || !pd || !*(const char *)pd) { LOG("【红】一键重开：取不到当前角色 / 难度（难度 %d），不动", d); return; }
         strlcpy(g_rs_name, (const char *)pd, sizeof g_rs_name); g_rs_diff = d; g_rs_t0 = fe_ms(); g_rs_f0 = fr; g_rs_resent = 0; rs_set(RS_EXIT);
         LOG("一键重开：「%s」难度 %d → 原版保存并退出", g_rs_name, d); fe_send("PausePanelMessage", "ExitGame", ""); return; }
     int st = atomic_load(&g_rs);
     if (st == RS_IDLE && g_rs_verify) {   // 进局后核对载入的就是刚退出的那个角色（读到玩家名为止，最多 1800 帧） | after entering the run, check that the loaded character is the one that just exited (until the player name is read, at most 1800 frames)
-        module_t *m = main_module(); uint8_t *b = m ? (uint8_t *)m->base : NULL; uint64_t pl = b ? ((uint64_t (*)(uint32_t))(b + 0x45f9d0))(*(uint32_t *)(b + 0x2d20e4c)) : 0, pd = pl ? *(uint64_t *)(pl + 0x10) : 0;
+        module_t *m = main_module(); uint8_t *b = m ? (uint8_t *)m->base : NULL; uint64_t pl = b ? ((uint64_t (*)(uint32_t))(b + DA(0x45f9d0)))(*(uint32_t *)(b + DA(0x2d20e4c))) : 0, pd = pl ? *(uint64_t *)(pl + 0x10) : 0;
         if (pd && *(const char *)pd) { int same = !strcmp((const char *)pd, g_rs_name); g_rs_verify = 0; LOG("%s一键重开：进局后核对，当前角色「%s」，刚退出的是「%s」→ %s", same ? "" : "【红】", (const char *)pd, g_rs_name, same ? "相符" : "不符"); }
         else if (fr - g_rs_f0 > 1800) { g_rs_verify = 0; LOG("【红】一键重开：1800 帧没读到局内角色，核对不了"); } }
     if (st == RS_IDLE) return;
@@ -3288,8 +3289,8 @@ static void rs_pump(void) {   // 取手柄处（游戏主线程）每次调 | ca
         // The original main+0x7fd208 is not called: it is "select and start" -- after writing the slot it goes straight on to load or pop up the difficulty box (the CharacterDifficultyModal that pops up gets attached inside the run)
         // The list / selection slot are paired by [main+0x2d7badc]: ≠ 1 → mode 1, list main+0x2d710f0, selection slot main+0x2d7b950 (this is the one load 0x80a004 reads); = 1 → mode 0, list 0x2d71108, slot 0x2d7b960.
         // List entry +0x10 is the character name (inline, at most 16 bytes)
-        { module_t *m = main_module(); uint8_t *b = (uint8_t *)m->base; int mode = *(int32_t *)(b + 0x2d7badc) != 1;
-          uint8_t *lv = b + (mode ? 0x2d710f0 : 0x2d71108), *slot = b + (mode ? 0x2d7b950 : 0x2d7b960); uint64_t arr = *(uint64_t *)lv, n = *(uint64_t *)(lv + 8); int64_t idx = -1;
+        { module_t *m = main_module(); uint8_t *b = (uint8_t *)m->base; int mode = *(int32_t *)(b + DA(0x2d7badc)) != 1;
+          uint8_t *lv = b + DA(mode ? 0x2d710f0 : 0x2d71108), *slot = b + DA(mode ? 0x2d7b950 : 0x2d7b960); uint64_t arr = *(uint64_t *)lv, n = *(uint64_t *)(lv + 8); int64_t idx = -1;
           for (uint64_t i = 0; arr && i < n && i < 256 && idx < 0; i++) { uint64_t e = *(uint64_t *)(arr + 8 * i); if (e && !strncmp((const char *)(e + 0x10), g_rs_name, 16)) idx = (int64_t)i; }
           if (idx < 0) { rs_abort("原版角色列表里没有刚退出的角色"); LOG("一键重开：列表 %llu 项，要的是「%s」", (unsigned long long)n, g_rs_name); return; }
           if (getenv("DM_TEST_RS_WRONGSEL") && n > 1) { *(uint64_t *)slot = (uint64_t)(idx + 1) % n; slot[8] = 1; LOG("DM_TEST_RS_WRONGSEL：先把选中改成第 %llu 项（模拟回前端后第一行不是刚退出的角色）", (unsigned long long)((idx + 1) % n)); }   // 测试开关 | test switch
@@ -3314,7 +3315,7 @@ void dm_ui_frontend_pump(void) {   // 取手柄处调；各动作之间隔开几
     rs_pump(); if (atomic_load(&g_rs) != RS_IDLE) return;   // 一键重开进行中：主菜单 / 选角页由它走，前端自动化不插手（不然主菜单上会按两次 X） | one-tap restart in progress: it handles the main menu / character select page and the front-end automation stays out (otherwise X would be pressed twice on the main menu)
     static uint64_t next; uint64_t fr = dm_guest_frame(); if (fr < next) return;
     if (atomic_load(&g_cc_open)) {   // 职业选择页的「返回」只在有存档（从选角页进来）时出现；无存档时这页就是首页 | 「返回」(Back) on the class selection page appears only when there are saves (entered from the character select page); with no saves this page is the home page
-        module_t *m = main_module(); uint64_t root = 0; if (m) memcpy(&root, m->base + 0x2f05458, 8);
+        module_t *m = main_module(); uint64_t root = 0; if (m) memcpy(&root, m->base + DA(0x2f05458), 8);
         uint64_t pn = root ? ui_find(root, "CharacterCreatePanel", 0) : 0, bk = pn ? ui_find(pn, "TouchBack", 0) : 0;
         if (bk) { const char *sv = getenv("DM_SAVE"); uint8_t want = !sv || has_character(sv, 0);
             ui_show_ours(bk, want); }
@@ -3328,7 +3329,7 @@ void dm_ui_frontend_pump(void) {   // 取手柄处调；各动作之间隔开几
     // The checkbox is our own widget TouchBliss (controller layout touch_layout.pad_bliss); flipping it = clicking once at the center of the box
     // on the player's behalf (hover for one frame -> press -> release; the original game's toggle button switches itself).
     // Whether it is checked is still read every frame by the code above.
-    { int dm_padmode_current(void); uint64_t dm_padmode_page_keys(uint64_t); static int ck; module_t *mm = main_module(); uint64_t root = 0; if (mm) memcpy(&root, mm->base + 0x2f05458, 8);
+    { int dm_padmode_current(void); uint64_t dm_padmode_page_keys(uint64_t); static int ck; module_t *mm = main_module(); uint64_t root = 0; if (mm) memcpy(&root, mm->base + DA(0x2f05458), 8);
       // 「天梯 / 非天梯」那一行在手柄版布局里挪走了（同触屏版，单机只支持标准 / 专家），但原版的焦点一进页仍停在它上面（实跑：按右弹「必须用线上角色才能体验天梯」）：
       // 进页后替玩家按一次十字键下，把焦点落到「标准 / 专家」那一行，之后这一页的上 / 下键收掉（只剩一行，不让焦点回到看不见的那行）。页重开或刚切到手柄模式时重做
       // The "Ladder / Non-Ladder" row has been moved away in the controller layout (same as the touch version; single player only supports
@@ -3355,7 +3356,7 @@ void dm_ui_frontend_pump(void) {   // 取手柄处调；各动作之间隔开几
           // of character (same as the touch version; that entry in the button legend has been removed in the layout).
           { void dm_padmode_legend_hide(const char *, int); dm_padmode_legend_hide("CharacterOptionsLegend", 2); }   // 提示条里原版运行时加的「X 经典版」那一条拿掉（布局里删预设不够：这一页的代码每次刷新都会再加） | Remove the 「X 经典版」(X Classic) entry that the original game adds to the legend at runtime (deleting the preset in the layout is not enough: this page's code adds it again on every refresh)
           if ((dm_padmode_page_keys(DM_BTN_Y | DM_BTN_X | (prep == 3 ? DM_BTN_UP | DM_BTN_DOWN : DM_BTN_LEFT | DM_BTN_RIGHT | DM_BTN_A)) & DM_BTN_Y) && !ck) { ck = 1; LOG("前端路径：手柄模式页按 Y → 翻「极乐世界」的勾"); }
-          if (ck) { int32_t vw = *(int32_t *)(mm->base + 0x211da38), vh = *(int32_t *)(mm->base + 0x211da3c); int x = vw / 2 + (-1551 + 35) * vh / 2160, y = (1330 + 33) * vh / 2160;
+          if (ck) { int32_t vw = *(int32_t *)(mm->base + DA(0x211da38)), vh = *(int32_t *)(mm->base + DA(0x211da3c)); int x = vw / 2 + (-1551 + 35) * vh / 2160, y = (1330 + 33) * vh / 2160;
               ui_send_mouse(mm, root, ui_hash("MouseMove"), x, y);
               if (ck == 2) ui_send_mouse(mm, root, ui_hash("LeftMouseButtonDown"), x, y); else if (ck == 3) ui_send_mouse(mm, root, ui_hash("LeftMouseButtonUp"), x, y);
               if (++ck > 3) ck = 0; return; } }
@@ -3397,12 +3398,12 @@ void dm_ui_frontend_pump(void) {   // 取手柄处调；各动作之间隔开几
     // Before accepting, take one look first (read-only): if whether the Hardcore card is checked does not match the card the player tapped, click the
     // Hardcore card once more for the player (the original game's own mouse click, which flips the check), and press A only once they match;
     // if they still do not match after two clicks, do not press and report a failure -- better to do nothing than to create the wrong mode for the player.
-    { static int st, tries, ck; static uint64_t at; module_t *mm = main_module(); uint64_t root = 0; if (mm) memcpy(&root, mm->base + 0x2f05458, 8);
+    { static int st, tries, ck; static uint64_t at; module_t *mm = main_module(); uint64_t root = 0; if (mm) memcpy(&root, mm->base + DA(0x2f05458), 8);
       if (atomic_exchange(&g_fe_options, 0) && !st) { st = 1; tries = 0; ck = 0; at = fr + 4; }
       if (st && fr >= at) { uint64_t pn = root ? ui_find(root, "CharacterOptionsPanel", 0) : 0, hw = pn ? *(uint64_t *)(pn + 0x1e0) : 0;
           if (!pn || !atomic_load(&g_fe_opt_open) || atomic_load(&g_fe_confirm_open)) st = 0;
           else if (ck) {   // 替点专家牌：悬停一帧 → 按下 → 抬起（控件没被悬停过不收点击），坐标 = 布局里专家牌的中心（距屏幕中线 +173…+1644、纵 899–1259，按 2160 高） | Click the Hardcore card for the player: hover one frame -> press -> release (a widget that was never hovered does not accept clicks); coordinates = the center of the Hardcore card in the layout (+173 to +1644 from the screen center line, vertical 899 to 1259, for a height of 2160)
-              int32_t vw = *(int32_t *)(mm->base + 0x211da38), vh = *(int32_t *)(mm->base + 0x211da3c); int x = vw / 2 + 908 * vh / 2160, y = 1079 * vh / 2160;
+              int32_t vw = *(int32_t *)(mm->base + DA(0x211da38)), vh = *(int32_t *)(mm->base + DA(0x211da3c)); int x = vw / 2 + 908 * vh / 2160, y = 1079 * vh / 2160;
               ui_send_mouse(mm, root, ui_hash("MouseMove"), x, y);
               if (ck == 2) ui_send_mouse(mm, root, ui_hash("LeftMouseButtonDown"), x, y); else if (ck == 3) ui_send_mouse(mm, root, ui_hash("LeftMouseButtonUp"), x, y);
               if (++ck > 3) { ck = 0; at = fr + 4; } }
@@ -3422,9 +3423,9 @@ void dm_ui_frontend_pump(void) {   // 取手柄处调；各动作之间隔开几
     // Name box = the InputText widget under the naming panel (vtable main+0x20b8718), whose text is {+0x558 pointer, +0x560 byte count}. If it still does not match after 2 seconds, do not press for the player (leave it for the player to confirm manually); pressing anyway on timeout is not allowed
     { static int seen; if (!atomic_load(&g_fe_name_done)) seen = 0; else if (!seen) { seen = 1; atomic_store(&g_fe_name_ms, fe_ms()); } }   // 2 秒从主线程第一次看到「键盘已交回」算起（主线程自己等键盘的情形：交回后才轮到这里） | the 2 seconds count from the first time the main thread sees "keyboard handed back" (the case where the main thread itself waits for the keyboard: this is only reached after the hand-back)
     if (atomic_load(&g_fe_name_done)) {
-        module_t *m = main_module(); uint64_t root = 0; if (m) memcpy(&root, m->base + 0x2f05458, 8);
+        module_t *m = main_module(); uint64_t root = 0; if (m) memcpy(&root, m->base + DA(0x2f05458), 8);
         uint64_t pn = root ? ui_find(root, "CharacterCreateNamePanel", 0) : 0, it = pn ? ui_find(pn, "InputText", 0) : 0; size_t wl = strlen(g_fe_name_text);
-        int same = 0; if (it && *(uint64_t *)it - (uint64_t)(uintptr_t)m->base == 0x20b8718) { const char *t = *(const char **)(it + 0x558); uint64_t n = *(uint64_t *)(it + 0x560); same = t && n == wl && !memcmp(t, g_fe_name_text, wl); }
+        int same = 0; if (it && *(uint64_t *)it - (uint64_t)(uintptr_t)m->base == DA(0x20b8718)) { const char *t = *(const char **)(it + 0x558); uint64_t n = *(uint64_t *)(it + 0x560); same = t && n == wl && !memcmp(t, g_fe_name_text, wl); }
         if (same) { atomic_store(&g_fe_name_done, 0); fe_key(DM_BTN_PLUS); next = fr + 8; LOG("前端路径：名字已进名字框（看到键盘交回后 %llu ms）→ 接受（PLUS）", (unsigned long long)(fe_ms() - atomic_load(&g_fe_name_ms))); }
         else if (fe_ms() - atomic_load(&g_fe_name_ms) > 2000) { atomic_store(&g_fe_name_done, 0); LOG("【红】前端路径：看到键盘交回 2 秒后名字框仍不是「%s」（%s），不自动接受，留给玩家手动确认", g_fe_name_text, it ? "内容不符" : "没找到名字框"); }
         return;
@@ -3438,7 +3439,7 @@ void dm_ui_frontend_pump(void) {   // 取手柄处调；各动作之间隔开几
     // 列表收起不一定有 ClosePanel 消息（点列表行 = 选定并收起，只出 SelectCharacter）：直接读选角面板控件的可见位
     // After the list is collapsed (no new main menu message): sitting on the main menu for a full 20 frames with no other popup → reopen the character select page
     // Collapsing the list does not necessarily produce a ClosePanel message (tapping a list row = select and collapse, only SelectCharacter is emitted): read the visible bit of the character select panel widget directly
-    int ribbon = atomic_load(&g_fe_ribbon), list_vis = 0; if (ribbon) { module_t *m = main_module(); uint64_t root = 0; if (m) memcpy(&root, m->base + 0x2f05458, 8); uint64_t w = root ? ui_find(root, "CharacterSelectPanel", 0) : 0; list_vis = w && *(uint8_t *)(w + 0x50); }   // 只有停在主菜单时才用得到这一位；局内不找（局内没有这个面板，每帧都是整树比完） | this bit is only needed while sitting on the main menu; not searched in a run (this panel does not exist in a run, so every frame would compare the whole tree)
+    int ribbon = atomic_load(&g_fe_ribbon), list_vis = 0; if (ribbon) { module_t *m = main_module(); uint64_t root = 0; if (m) memcpy(&root, m->base + DA(0x2f05458), 8); uint64_t w = root ? ui_find(root, "CharacterSelectPanel", 0) : 0; list_vis = w && *(uint8_t *)(w + 0x50); }   // 只有停在主菜单时才用得到这一位；局内不找（局内没有这个面板，每帧都是整树比完） | this bit is only needed while sitting on the main menu; not searched in a run (this panel does not exist in a run, so every frame would compare the whole tree)
     static uint64_t bare; if (ribbon && !list_vis && !atomic_load(&g_fe_confirm_open)) { if (!bare) bare = fr; else if (fr - bare >= 20) { bare = 0; const char *sv = getenv("DM_SAVE"); if (!sv || has_character(sv, 0)) { fe_key(DM_BTN_X); next = fr + 30; LOG("前端路径：选角列表被收起 → 重新打开（X）"); }
             else { atomic_store(&g_fe_ribbon, 0); fe_send("FrontEndNavigation", "ToCharacterCreate", "1"); next = fr + 30; LOG("前端路径：已没有角色（删掉了最后一个）→ 直达职业选择"); } } } else bare = 0;
 }
@@ -3457,7 +3458,7 @@ void dm_ui_auto_mode_leave(void) {
 // 界面触摸这一层记着的控件地址与挪位表：挪过的原版控件先写回原值（重建后有的面板原样留着），再把记的地址清掉（重建后旧地址是悬空的，新控件正好分配在旧地址上时认不出）
 // Widget addresses and the move table remembered by this UI touch layer: moved original widgets are first written back to their original values (after a rebuild some panels are kept as they were), then the remembered addresses are cleared (after a rebuild the old addresses are dangling, and when a new widget happens to be allocated at an old address the two cannot be told apart)
 void dm_ui_cache_mode_leave(void) {
-    module_t *m = main_module(); uint64_t root = 0; if (m) memcpy(&root, m->base + 0x2f05458, 8);
+    module_t *m = main_module(); uint64_t root = 0; if (m) memcpy(&root, m->base + DA(0x2f05458), 8);
     { uint64_t bk = root ? ui_panel(root, "BankExpansionLayout") : 0, tabs = bk && *(uint8_t *)(bk + 0x50) ? ui_find(bk, "BankTabs", 0) : 0;   // 储藏箱开着：记下页签，重建后选回去（ui_pages_pump） | Stash is open: remember the tab and select it again after the rebuild (ui_pages_pump)
       g_bank_tab_keep = tabs ? TAB_SEL(tabs) : -1; g_bank_tab_until = dm_guest_frame() + 120; }
     for (int o = 0; o < MV_N; o++) mv_restore(root, o);

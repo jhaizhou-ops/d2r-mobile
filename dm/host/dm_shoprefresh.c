@@ -21,6 +21,7 @@
 //   the client main thread sends 0x38 type 1 the way 0x408e78 does and records the vendor to refresh; the server command dispatch entry (observation gate OBS_C2S) recognizes this packet and sets +0x35 of that vendor's shop record to 1,
 //   and the original handling proceeds as usual: clear, regenerate, with the remove-stock / add-stock packets also sent to the client by the original functions. In single-player the client and server are in the same process, handed over through one atomic
 #include "hle.h"
+#include "dm_port.h"
 #include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
@@ -30,15 +31,15 @@ static _Atomic uint32_t g_req;   // 客户端已发「刷新」包、等服务�
 void dm_shoprefresh_on_uimsg(const char *cat, const char *act, const char *arg, uint8_t *b) {   // b = 主程序装载基址（diag.c 给） | b = main program load base (given by diag.c)
     if (strcmp(cat, "PanelManager") || strcmp(act, "ClosePanel") || strcmp(arg, "TouchShopRefresh")) return;
     if (!b) return;
-    uint32_t npc = *(volatile uint32_t *)(b + 0x2d5ebfc);   // 客户端当前交易的商人单位号（0x408e84 同一处） | Unit id of the vendor the client is currently trading with (same place as 0x408e84)
+    uint32_t npc = *(volatile uint32_t *)(b + DA(0x2d5ebfc));   // 客户端当前交易的商人单位号（0x408e84 同一处） | Unit id of the vendor the client is currently trading with (same place as 0x408e84)
     if (!npc) { LOG("商人刷新：点了，但客户端没有在交易的商人，不发"); return; }
-    if (*(volatile uint32_t *)(b + 0x2d5eca8)) {   // 赌博页（面板打开函数 0x409b90 按这个字定模式 2）：照原版赌博刷新 0x408e78 发 0x38 类型 2，不置待刷新 | Gambling page (the panel open function 0x409b90 sets mode 2 from this word): send 0x38 type 2 like the original game's gambling refresh 0x408e78, without setting pending refresh
+    if (*(volatile uint32_t *)(b + DA(0x2d5eca8))) {   // 赌博页（面板打开函数 0x409b90 按这个字定模式 2）：照原版赌博刷新 0x408e78 发 0x38 类型 2，不置待刷新 | Gambling page (the panel open function 0x409b90 sets mode 2 from this word): send 0x38 type 2 like the original game's gambling refresh 0x408e78, without setting pending refresh
         uint8_t g[9] = {0x38, 2, 0, 0, 0}; memcpy(g + 5, &npc, 4); LOG("商人刷新：赌博页 → 照原版发 0x38 类型 2（商人 %u）", npc);
-        ((void (*)(const uint8_t *, int))(b + 0x2ceab0))(g, 9); return; }
+        ((void (*)(const uint8_t *, int))(b + DA(0x2ceab0)))(g, 9); return; }
     uint8_t pkt[9] = {0x38, 1, 0, 0, 0}; memcpy(pkt + 5, &npc, 4);
     atomic_store(&g_req, npc);
     LOG("商人刷新：点了 → 发 0x38 类型 1（商人 %u）", npc);
-    ((void (*)(const uint8_t *, int))(b + 0x2ceab0))(pkt, 9);   // 客户端发包（0x408ea8 同一个函数） | Client send packet (the same function 0x408ea8 uses)
+    ((void (*)(const uint8_t *, int))(b + DA(0x2ceab0)))(pkt, 9);   // 客户端发包（0x408ea8 同一个函数） | Client send packet (the same function 0x408ea8 uses)
 }
 
 void dm_shoprefresh_c2s(uint64_t G, uint64_t player, const uint8_t *pkt, uint32_t len) {

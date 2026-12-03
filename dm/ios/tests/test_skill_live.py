@@ -19,8 +19,8 @@ predicate = text[start:end]
 # 只替换两个客体函数入口，保留生产分支、链表遍历及等级判断。
 # Substitute only the two guest call targets; keep production branches, list traversal and level checks.
 for guest, stub in (
-    ('((uint64_t(*)(uint32_t))(b+0x45f9d0))', 'player_lookup'),
-    ('((int(*)(uint64_t,uint64_t,int))(b+0x5b1710))', 'equip_bonus'),
+    ('((uint64_t(*)(uint32_t))(b+DA(0x45f9d0)))', 'player_lookup'),
+    ('((int(*)(uint64_t,uint64_t,int))(b+DA(0x5b1710)))', 'equip_bonus'),
 ):
     assert predicate.count(guest) == 1, 'guest call seam changed: ' + guest
     predicate = predicate.replace(guest, stub)
@@ -30,6 +30,7 @@ code = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#define DA(off) ((uint64_t)(off))   /* 地址换算按 1.0.34（恒等） | address translation at 1.0.34 (identity) */
 _Alignas(uint64_t) static unsigned char player[0x200], list[16], node[0x80], row[8], config[0x1508];
 static int cap=20, equipped;
 static uint64_t player_lookup(uint32_t id) { (void)id; return (uint64_t)player; }
