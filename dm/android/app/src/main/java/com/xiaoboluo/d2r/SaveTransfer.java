@@ -97,6 +97,7 @@ final class SaveTransfer {
         File in = new File(game, IMPORT_DIR);
         if (in.isDirectory()) {
             try {
+                arrangePcLayout(in);
                 File root = savesRoot(in);
                 if (root == null) {
                     File rejected = unused(new File(game, IMPORT_DIR + ".rejected-" + stamp));
@@ -375,6 +376,64 @@ final class SaveTransfer {
     // The saves root: one folder per character (<name>/<name>.d2s), a shared stash folder (ModernSharedStash.../*.d2i), the game settings Settings/ or a
     // Chronicle stash side file (*.swvault), any one of them is enough; one level further down for the <date-time>/ level of an export. A folder with only Settings/ counts as saves too
     // (handled by "only imported while the phone has none"), not as unrecognised
+    // 电脑版的存档是平铺的（Zanna.d2s、Zanna.key…、ModernSharedStashSoftCoreV2.d2i、Settings.json、*.fltr 都在同一层），App 是一个角色一个文件夹。
+    // 导入前先把平铺的整理成 App 的样子（save-import 本层，或它唯一的子文件夹，比如整个拷进来的 Diablo II Resurrected/）：<名字>.d2s 与同名的其它文件
+    // 进 <名字>/；共享仓库的 .d2i 进同名文件夹；Settings.json、lootfilter.json、*.fltr 进 Settings/（已经有 Settings/ 就不动这几个）。不覆盖已有的文件。
+    // #281：玩家照电脑的样子放，共享仓库那份散着，导入不认，整个仓库没进来。
+    // PC saves are flat (Zanna.d2s, Zanna.key..., ModernSharedStashSoftCoreV2.d2i, Settings.json, *.fltr on one level); the App keeps one folder per
+    // character. Before importing, a flat layout is arranged the App's way (in save-import itself, or in its only subfolder, such as a copied
+    // Diablo II Resurrected/): <name>.d2s and the files of the same name go into <name>/; a shared stash .d2i into a folder of its own name;
+    // Settings.json, lootfilter.json and *.fltr into Settings/ (left where they are when Settings/ already exists). Existing files are never
+    // overwritten. #281: the player laid the files out as on the PC, the loose shared stash was not recognised, and none of it came in.
+    static void arrangePcLayout(File in) throws IOException {
+        arrangeFlat(in);
+        if (looksLikeSaves(in)) return;
+        File[] list = in.listFiles();
+        if (list == null) return;
+        File only = null; int dirs = 0;
+        for (File c : list) if (c.isDirectory()) { dirs++; only = c; }
+        if (dirs == 1) arrangeFlat(only);
+    }
+
+    private static void arrangeFlat(File dir) throws IOException {
+        File[] list = dir.listFiles();
+        if (list == null) return;
+        for (File f : list) {
+            String n = f.getName();
+            if (!f.isFile() || !n.toLowerCase(Locale.ROOT).endsWith(".d2s")) continue;
+            String base = n.substring(0, n.length() - ".d2s".length());
+            File to = new File(dir, base);
+            if (to.exists() && !to.isDirectory()) continue;
+            if (!to.isDirectory() && !to.mkdirs()) throw new IOException("mkdir " + base);
+            for (File g : list) if (g.isFile() && g.getName().regionMatches(true, 0, base + ".", 0, base.length() + 1)) moveFile(g, new File(to, g.getName()));
+        }
+        for (File f : list) {
+            String n = f.getName();
+            if (!f.isFile() || !n.endsWith(".d2i") || !(n.startsWith("ModernSharedStash") || n.startsWith("SharedStash"))) continue;
+            File to = new File(dir, n.substring(0, n.length() - ".d2i".length()));
+            if (to.exists() && !to.isDirectory()) continue;
+            if (!to.isDirectory() && !to.mkdirs()) throw new IOException("mkdir " + to.getName());
+            moveFile(f, new File(to, n));
+        }
+        File settings = new File(dir, "Settings");
+        if (!settings.exists() && new File(dir, "Settings.json").isFile()) {
+            if (!settings.mkdirs()) throw new IOException("mkdir Settings");
+            for (File f : list) {
+                String n = f.getName();
+                if (f.isFile() && (n.equals("Settings.json") || n.equals("lootfilter.json") || n.endsWith(".fltr"))) moveFile(f, new File(settings, n));
+            }
+        }
+    }
+
+    // 挪一个文件：先改名，改不了就拷过去再删原处；目标已在就不动
+    // Move one file: rename first, and when that is refused copy it over and delete the original; left alone when the target exists
+    private static void moveFile(File from, File to) throws IOException {
+        if (!from.isFile() || to.exists()) return;
+        if (from.renameTo(to)) return;
+        Files.copy(from.toPath(), to.toPath());
+        if (!from.delete()) throw new IOException("delete " + from.getName());
+    }
+
     static File savesRoot(File dir) {
         if (looksLikeSaves(dir)) return dir;
         File[] list = dir.listFiles();

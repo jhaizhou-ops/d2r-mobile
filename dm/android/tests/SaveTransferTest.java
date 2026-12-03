@@ -223,12 +223,13 @@ public final class SaveTransferTest {
           new File(save, VAULT).delete(); copyDir(exp, new File(game, "save-import"));
           r = SaveTransfer.run(game, save, "20261107-140000");
           check(r.size() == 1 && read(new File(save, VAULT)).equals("before"), "same phone: a missing vault is copied in"); }
-        // 名字不是共享仓库的 .swvault、侧文件之外的散文件：不导
-        // A .swvault not named after a shared stash, and loose files other than the side file: not imported
+        // 名字不是共享仓库的 .swvault、侧文件之外的散文件：不导（散着的共享仓库 .d2i 是电脑版的样子，现在会整理进文件夹导入，见下面 pc-flat）
+        // A .swvault not named after a shared stash, and loose files other than the side file: not imported (a loose shared stash .d2i is the PC
+        // layout and is now arranged into its folder and imported, see pc-flat below)
         { File d = fresh(base, "vault-other"), game = new File(d, "D2R Mobile"), save = new File(d, "files/save"); character(save, "yyc", "v");
-          File in = new File(game, "save-import"); character(in, "Bob", "b"); write(new File(in, "notes.swvault"), "x"); write(new File(in, "ModernSharedStashSoftCoreV2.d2i"), "x");
+          File in = new File(game, "save-import"); character(in, "Bob", "b"); write(new File(in, "notes.swvault"), "x"); write(new File(in, "notes.txt"), "x");
           List<SaveTransfer.Result> r = SaveTransfer.run(game, save, "20261107-120000");
-          check(r.size() == 1 && "Bob".equals(r.get(0).path) && !new File(save, "notes.swvault").exists() && !new File(save, "ModernSharedStashSoftCoreV2.d2i").exists(), "other loose files not imported"); }
+          check(r.size() == 1 && "Bob".equals(r.get(0).path) && !new File(save, "notes.swvault").exists() && !new File(save, "notes.txt").exists(), "other loose files not imported"); }
         // 中途失败：先拷进来的侧文件也撤回
         // Failing halfway: a side file already copied in is taken back too
         { File d = fresh(base, "vault-halfway"), game = new File(d, "D2R Mobile"), save = new File(d, "files/save"); character(save, "yyc", "v");
@@ -306,6 +307,29 @@ public final class SaveTransferTest {
           write(new File(in, "ZANNA/Zanna.d2s"), "again");
           r = SaveTransfer.run(game, save, "20261203-190001");
           check(r.size() == 1 && r.get(0).kind == SaveTransfer.IMPORTED && r.get(0).path == null && "Zanna".equals(r.get(0).skipped) && read(new File(save, "Zanna/Zanna.d2s")).equals("zanna save"), "case: a second import of the same character is skipped by its .d2s name"); }
+        // 电脑版平铺的存档（#281）：刚装好的手机上，角色、共享仓库、设置与过滤规则都按 App 的样子进来；不认识的散文件不动
+        // A flat PC save folder (#281): on a fresh phone the character, the shared stash, the settings and the filter rules all come in the App's
+        // way; unknown loose files are left alone
+        { File d = fresh(base, "pc-flat"), game = new File(d, "D2R Mobile"), save = new File(d, "files/save");
+          File in = new File(game, "save-import");
+          write(new File(in, "Zanna.d2s"), "pc save"); write(new File(in, "Zanna.key"), "pc key"); write(new File(in, "ModernSharedStashSoftCoreV2.d2i"), "pc stash");
+          write(new File(in, "Settings.json"), "{}"); write(new File(in, "lootfilter.json"), "{}"); write(new File(in, "Starter - Amz.fltr"), "f"); write(new File(in, "AchievementTracker.json"), "a");
+          List<SaveTransfer.Result> r = SaveTransfer.run(game, save, "20261203-200000");
+          check(r.size() == 1 && r.get(0).kind == SaveTransfer.IMPORTED && r.get(0).path != null && r.get(0).path.contains("Zanna") && r.get(0).path.contains("ModernSharedStashSoftCoreV2"), "pc flat: imported");
+          check(read(new File(save, "Zanna/Zanna.d2s")).equals("pc save") && read(new File(save, "Zanna/Zanna.key")).equals("pc key"), "pc flat: character folder");
+          check(read(new File(save, "ModernSharedStashSoftCoreV2/ModernSharedStashSoftCoreV2.d2i")).equals("pc stash"), "pc flat: shared stash folder");
+          check(new File(save, "Settings/Settings.json").isFile() && new File(save, "Settings/lootfilter.json").isFile() && new File(save, "Settings/Starter - Amz.fltr").isFile(), "pc flat: settings and filter rules");
+          check(!new File(save, "AchievementTracker.json").exists(), "pc flat: unknown loose files not imported"); }
+        // 整个电脑存档文件夹拷进来（save-import/Diablo II Resurrected/…）、手机上已有共享仓库：角色加进来，仓库进并回收件箱
+        // The whole PC save folder copied in (save-import/Diablo II Resurrected/...) onto a phone with a shared stash: the character is added and the
+        // stash goes to the merge inbox
+        { File d = fresh(base, "pc-folder"), game = new File(d, "D2R Mobile"), save = new File(d, "files/save"); stash(save, "phone stash");
+          File in = new File(game, "save-import/Diablo II Resurrected");
+          write(new File(in, "Zanna.d2s"), "pc save"); write(new File(in, "Zanna.key"), "pc key"); write(new File(in, "ModernSharedStashSoftCoreV2.d2i"), "pc stash");
+          List<SaveTransfer.Result> r = SaveTransfer.run(game, save, "20261203-200001");
+          File[] inbox = new File(save, "_cloudinbox").listFiles();
+          check(r.size() == 1 && r.get(0).kind == SaveTransfer.IMPORTED && "Zanna".equals(r.get(0).path) && r.get(0).merge == SaveTransfer.MERGE_QUEUED && inbox != null && inbox.length == 1, "pc folder: character added, stash queued for merging");
+          check(read(new File(save, "ModernSharedStashSoftCoreV2/ModernSharedStashSoftCoreV2.d2i")).equals("phone stash"), "pc folder: the phone's stash file itself unchanged"); }
         System.out.println("SaveTransferTest OK, checks=" + checks);
     }
 }
