@@ -6,6 +6,7 @@ import android.graphics.Bitmap;
 import android.graphics.BlurMaskFilter;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
+import android.graphics.RenderNode;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -49,7 +50,9 @@ public final class TouchOverlay extends View {
     // The native layout is checked once per refresh; the view redraws only when it differs from what was last drawn
     // Coordinates, visibility, pressed state and skill set all participate in that snapshot.
     private final float[] probe = new float[DRAW_FLOATS], drawn = new float[DRAW_FLOATS];
-    private boolean drawnValid;
+    private boolean drawnValid, staticDirty = true;
+    private long lastJoyDrawNs;
+    private final RenderNode staticNode = new RenderNode("TouchStaticHud");
     // 游戏视图矩形：整窗视图照旧收全部触点，绘制与取点都按这块矩形（真全屏时比整窗小）；每帧比对，变了才通知 native 并重画。
     // Game view rect: the full-window view still receives every touch, but drawing and hit points use this rectangle (smaller
     // than the window in true fullscreen); compared every frame, native is told and the view redraws only when it changes.
@@ -63,7 +66,32 @@ public final class TouchOverlay extends View {
             if (inputEnabled && isShown()) {
                 boolean moved = syncViewRect();
                 nativeLayout(probe);
-                if (moved || !drawnValid || !Arrays.equals(probe, drawn)) invalidate();
+                boolean staticDiff = moved || !drawnValid;
+                boolean joyUrgent = false, joyThumbMoved = false;
+                if (!staticDiff) {
+                    int jp = 4 + 12 * 5;
+                    for (int i = 0; i < DRAW_FLOATS; i++) {
+                        if (i == HUD + 16 || i == HUD + 17) continue;
+                        if (i >= jp && i < jp + 5) {
+                            if (probe[i] != drawn[i]) joyUrgent = true;
+                        } else if (probe[i] != drawn[i]) {
+                            staticDiff = true; break;
+                        }
+                    }
+                    if (!staticDiff && !joyUrgent) {
+                        float jr = probe[jp + 2];
+                        float dx = (probe[HUD + 16] - drawn[HUD + 16]) / 32767f * jr;
+                        float dy = (probe[HUD + 17] - drawn[HUD + 17]) / 32767f * jr;
+                        boolean zeroChanged = ((probe[HUD + 16] == 0f) != (drawn[HUD + 16] == 0f))
+                                           || ((probe[HUD + 17] == 0f) != (drawn[HUD + 17] == 0f));
+                        if (zeroChanged) joyUrgent = true;
+                        else if (dx * dx + dy * dy >= 2.25f) joyThumbMoved = true; // >= 1.5 dp
+                    }
+                }
+                if (staticDiff) { staticDirty = true; lastJoyDrawNs = frameTimeNanos; invalidate(); }
+                else if (joyUrgent || (joyThumbMoved && frameTimeNanos - lastJoyDrawNs >= 33_000_000L)) {
+                    lastJoyDrawNs = frameTimeNanos; invalidate();
+                }
             }
             Choreographer.getInstance().postFrameCallback(this);
         }
@@ -107,7 +135,7 @@ public final class TouchOverlay extends View {
         if (inputEnabled==enabled) return;
         if (!enabled) cancelTouches();
         inputEnabled=enabled;
-        drawnValid=false; invalidate();
+        drawnValid=false; staticDirty=true; invalidate();
         if (enabled) {
             images.clear(); art.clear(); glyphs.clear(); glowOffsets.clear();
             for(int i=0;i<skillAtlases.length;i++) {
@@ -153,7 +181,7 @@ public final class TouchOverlay extends View {
         super.onAttachedToWindow();
         // 禁用 Android VSYNC 触控合批缓冲，把高刷屏摇杆与拖拽输入延迟压到最低。
         // Disable Android VSYNC touch batching for minimal joystick/drag input latency.
-        if (android.os.Build.VERSION.SDK_INT >= 30) requestUnbufferedDispatch(android.view.InputDevice.SOURCE_CLASS_POINTER); running=true; drawnValid=false; invalidate(); Choreographer.getInstance().postFrameCallback(poll);
+        if (android.os.Build.VERSION.SDK_INT >= 30) requestUnbufferedDispatch(android.view.InputDevice.SOURCE_CLASS_POINTER); running=true; drawnValid=false; staticDirty=true; invalidate(); Choreographer.getInstance().postFrameCallback(poll);
     }
     @Override protected void onDetachedFromWindow() {
         running=false; Choreographer.getInstance().removeFrameCallback(poll); cancelTouches(); super.onDetachedFromWindow();
@@ -484,7 +512,7 @@ public final class TouchOverlay extends View {
         } catch(Exception ignored) { /* 缺损美术不制造HUD数据。 | Missing art never fabricates HUD values. */ }
     }
     /** 调试包：启动参数 dmNoHud 只留 touch 收点、不画任何自绘层（量游戏自己的 HUD 位置用）。 | Debug builds: the dmNoHud launch extra keeps touch input but draws no overlay (used to measure the game's own HUD). */
-    public void setDebugNoHud(boolean v) { debugNoHud=v; drawnValid=false; invalidate(); }
+    public void setDebugNoHud(boolean v) { debugNoHud=v; drawnValid=false; staticDirty=true; invalidate(); }
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas); if (!inputEnabled) return;
         if (debugNoHud) { if (syncViewRect()) invalidate(); return; }
@@ -493,9 +521,35 @@ public final class TouchOverlay extends View {
         // so the view-local dp in the layout / HUD can be drawn as-is.
         syncViewRect();
         nativeLayout(layout); System.arraycopy(layout, 0, drawn, 0, layout.length); drawnValid=true;
-        canvas.save(); canvas.translate(viewRect[0],viewRect[1]); canvas.scale(density,density);
         boolean navigation=layout[2]!=0;
-        float k=layout[4+12*5+2]/60;   // 与 iOS 同一个字号 / 粗细单位：摇杆半径 / 60 | the same size unit as iOS: joystick radius / 60
+        float k=layout[4+12*5+2]/60;
+        if (canvas.isHardwareAccelerated()) {
+            if (staticDirty || !staticNode.hasDisplayList()) {
+                staticNode.setPosition(0, 0, getWidth(), getHeight());
+                Canvas sc = staticNode.beginRecording(getWidth(), getHeight());
+                sc.save(); sc.translate(viewRect[0], viewRect[1]); sc.scale(density, density);
+                drawStatic(sc, navigation, k);
+                sc.restore();
+                staticNode.endRecording();
+                staticDirty = false;
+            }
+            canvas.drawRenderNode(staticNode);
+        } else {
+            canvas.save(); canvas.translate(viewRect[0], viewRect[1]); canvas.scale(density, density);
+            drawStatic(canvas, navigation, k);
+            canvas.restore();
+        }
+        canvas.save(); canvas.translate(viewRect[0],viewRect[1]); canvas.scale(density,density);
+        int jp=4+12*5;
+        if (layout[jp+3]!=0 && !navigation && layout[HUD+14]==0 && layout[jp+2]>0) {
+            float jx=layout[jp],jy=layout[jp+1],jr=layout[jp+2]; boolean active=layout[jp+4]!=0;
+            drawArt(canvas,"stick:1:"+(active?1:0),jx-jr,jy-jr,2*jr,(bc,side,tt,scl)->joyBaseArt(bc,side,active));
+            float tx=jx+layout[HUD+16]/32767f*jr, ty=jy-layout[HUD+17]/32767f*jr, th=23*k;
+            drawArt(canvas,"stick:0:"+(active?1:0),tx-th,ty-th,2*th,(bc,side,tt,scl)->joyThumbArt(bc,side,active));
+        }
+        canvas.restore();
+    }
+    private void drawStatic(Canvas canvas, boolean navigation, float k) {
         // 同 iOS drawRect：底栏六格（腰带 / 十字）由底栏画、这里只留命中区；难度与 1–8 选择条也由底栏画（hud）。
         // As iOS drawRect: the six bar cells (belt / cross) are drawn by the bar, only their hit areas here; difficulty and the 1-8 picker too (hud).
         for (int i=0;i<14;++i) {
@@ -520,15 +574,6 @@ public final class TouchOverlay extends View {
             String text=navigation && i==5 ? "" : label(i,navigation); float ts=(i==0?13:10)*k;
             caption(canvas,text,x,y-ts*.6f,ts,held?1:.84f);
         }
-        // 摇杆：面板开着、死亡时不画；底盘在起点，摇杆头按推量偏移（同 iOS）。 | Joystick: not drawn with a panel open or when dead; base at the origin, thumb offset by the deflection (as iOS).
-        int jp=4+12*5;
-        if (layout[jp+3]!=0 && !navigation && layout[HUD+14]==0 && layout[jp+2]>0) {
-            float jx=layout[jp],jy=layout[jp+1],jr=layout[jp+2]; boolean active=layout[jp+4]!=0;
-            drawArt(canvas,"stick:1:"+(active?1:0),jx-jr,jy-jr,2*jr,(bc,side,t,sc)->joyBaseArt(bc,side,active));
-            float tx=jx+layout[HUD+16]/32767f*jr, ty=jy-layout[HUD+17]/32767f*jr, th=23*k;
-            drawArt(canvas,"stick:0:"+(active?1:0),tx-th,ty-th,2*th,(bc,side,t,sc)->joyThumbArt(bc,side,active));
-        }
         hud(canvas);
-        canvas.restore();
     }
 }
