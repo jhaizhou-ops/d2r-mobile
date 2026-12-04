@@ -11,7 +11,7 @@
 #include <time.h>
 #define VLOG(...) LOG("[vk] " __VA_ARGS__)
 static int g_ready,g_in_sub,g_npool;
-static uint64_t g_present_n;
+static _Atomic uint64_t g_present_n;
 static dm_vk_config g_config;
 // 公用宿主登记翻译耗时读数；Vulkan 尚未输出 Metal 专用的交替测量报表。
 // Shared host registers translation timing readers; Vulkan does not emit Metal's alternating-measurement report.
@@ -78,12 +78,13 @@ void mtl_read_texels(const tex_t *t,unsigned level,unsigned layer,const NVNcopyR
 static double g_present_at[1024];
 static _Atomic double g_present_period;   // 本次出图的节拍周期（秒；平台出图读它排上屏时刻） | this present's pacing period (s; the platform present reads it to schedule display time)
 double dm_present_period(void){return g_present_period;}
-uint64_t mtl_present(const tex_t *t,double period,const int crop[4]){g_present_period=period;win_t window={0};window.interval=period>0?1:0;if(crop)memcpy(window.crop,crop,sizeof(window.crop));xbg_present_texture(&window,t);uint64_t n=++g_present_n;
-    struct timespec ts;clock_gettime(CLOCK_MONOTONIC,&ts);g_present_at[n%1024]=(double)ts.tv_sec+ts.tv_nsec*1e-9;return n;}
+uint64_t mtl_present(const tex_t *t,double period,const int crop[4]){g_present_period=period;win_t window={0};window.interval=period>0?1:0;if(crop)memcpy(window.crop,crop,sizeof(window.crop));xbg_present_texture(&window,t);uint64_t n=atomic_load_explicit(&g_present_n,memory_order_relaxed)+1;
+    struct timespec ts;clock_gettime(CLOCK_MONOTONIC,&ts);g_present_at[n%1024]=(double)ts.tv_sec+ts.tv_nsec*1e-9;
+    atomic_store_explicit(&g_present_n,n,memory_order_release);return n;}
 void mtl_present_wait(uint64_t ticket){if(ticket>g_present_n)die("Unknown present ticket");}
 void mtl_present_flush(void){mtl_drain();}
-double mtl_presented_time(uint64_t n){return n && n<=g_present_n && g_present_n-n<1024?g_present_at[n%1024]:0;}
-uint64_t mtl_present_count(void){return g_present_n;}
+double mtl_presented_time(uint64_t n){uint64_t cur=atomic_load_explicit(&g_present_n,memory_order_acquire);return n && n<=cur && cur-n<1024?g_present_at[n%1024]:0;}
+uint64_t mtl_present_count(void){return atomic_load_explicit(&g_present_n,memory_order_acquire);}
 int mtl_has_window(void){return g_config.has_window?g_config.has_window(g_config.game.userdata):0;}
 double front_display_refresh(char *name, size_t n);
 double mtl_display_refresh(void) { double hz = front_display_refresh(NULL, 0); return hz > 0 ? hz : g_config.display_hz; }

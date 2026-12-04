@@ -247,9 +247,11 @@ JNIEXPORT jint JNICALL Java_com_xiaoboluo_d2r_DmActivity_nativeStart(JNIEnv *env
     // when heavy scenes or a hot phone drop frames, the dynamic scale steps down 0.05 at a time. This sets the default, not DM_3D_SCALE, so the level the
     // player picks on the Custom page takes effect; DM_3D_SCALE in the env file still pins the scale (tests, measurements).
     setenv("DM_3D_SCALE_DEFAULT", "0.85", 0);
-    // Vulkan 适配器先沿用同步提交；上游新增翻译线程需独立验证对象生命周期。
-    // Keep synchronous submission until the new upstream translation thread's object lifetimes are verified with Vulkan.
-    setenv("DM_NVN_SYNC", "1", 0);
+    // 翻译走异步线程（同 iOS 与鸿蒙；环境文件写 DM_NVN_SYNC=1 退回同步）：nvnSyncWait 先经 x_wait_sub 等目标提交译完，
+    // 配合引擎完成通知（DM_GFX_COMPLETION_WAIT）与非持锁栅栏等待（gfx-legacy-waitall=0），把提交与出图移出游戏主线程。
+    // Asynchronous translation thread (as iOS and HarmonyOS; DM_NVN_SYNC=1 in env reverts): nvnSyncWait waits on x_wait_sub
+    // before querying the GPU fence, paired with engine completion notification and unlocked fence waits to move submit/present off the game main thread.
+    setenv("DM_NVN_SYNC", "0", 0);
     // BC 贴图按原格式采样（引擎的 gfx-native-bc；设备支持时；标记文件仍优先）：Redmi K50 Ultra 营地 GPU 少 0.5 ms，图像内存 827 → 320 MB。
     // BC textures sampled in their own formats where the device can (the engine's gfx-native-bc; a marker file still wins):
     // on the Redmi K50 Ultra camp GPU -0.5 ms and live image memory 827 -> 320 MB.
