@@ -349,20 +349,19 @@ extern "C" double xbg_recent_gpu_ms(void){return perf_gpu_ms.load();}
 extern "C" double xbg_recent_cpu_ms(void){return perf_cpu_ms.load();}
 bool sync_mode=false; // diagnostic: marker files/gfx-sync-mode resolves all GPU results at each submit end
 std::atomic<uint64_t> completed{0};uint64_t submitted=0; // guest fence values: submitted xbg_submit calls / GPU-complete ones (see Slot::covers)
-// 完成通知（鸿蒙缺省开，DM_GFX_COMPLETION_WAIT=0/1 改）：游戏线程等 fence 时，目标批次一完成就从发布点被唤醒返回，不必排在后续提交后面等引擎锁。
+// 完成通知（鸿蒙与安卓缺省开，DM_GFX_COMPLETION_WAIT=0/1 改）：游戏线程等 fence 时，目标批次一完成就从发布点被唤醒返回，不必排在后续提交后面等引擎锁。
 // 关着时发布点与原来一样直接写 completed。
-// Completion notification (on by default on HarmonyOS; DM_GFX_COMPLETION_WAIT=0/1 overrides): a game thread waiting on a fence is woken at the publish point as soon as its
+// Completion notification (on by default on HarmonyOS and Android; DM_GFX_COMPLETION_WAIT=0/1 overrides): a game thread waiting on a fence is woken at the publish point as soon as its
 // batch completes, instead of queueing for the engine lock behind later submits. Off, the publish point writes completed directly, as before.
-// ifdef __OHOS__
-#ifdef __OHOS__
+#if defined(__OHOS__) || defined(__ANDROID__)
 constexpr bool completion_wait_default=true;
 #else
 constexpr bool completion_wait_default=false;
 #endif
 bool completion_wait_enabled=completion_wait_default;
-// 栅栏等待是否持引擎锁（旧路径）：鸿蒙缺省不持，标记 gfx-legacy-waitall = 1 退回
-// ifdef __OHOS__
-#ifdef __OHOS__
+// 栅栏等待是否持引擎锁（旧路径）：鸿蒙与安卓缺省不持，标记 gfx-legacy-waitall = 1 退回
+// Whether fence waits hold the engine lock (legacy path): off by default on HarmonyOS and Android; marker gfx-legacy-waitall = 1 reverts.
+#if defined(__OHOS__) || defined(__ANDROID__)
 bool legacy_waitall=false;
 #else
 bool legacy_waitall=true;
