@@ -332,6 +332,9 @@ static int au_open(aout *a) {   // 0 = 声卡开好了；-1 = 开不了（a->au 
     AAudioStreamBuilder_setSampleRate(b, RATE);
     AAudioStreamBuilder_setChannelCount(b, och);
     AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_I16);
+    const char *af = getenv("DM_AUDIO_FAST");
+    int fast_on = !(af && af[0] == '0');
+    if (fast_on) AAudioStreamBuilder_setSharingMode(b, AAUDIO_SHARING_MODE_EXCLUSIVE);
     AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
     AAudioStreamBuilder_setUsage(b, AAUDIO_USAGE_GAME);
     AAudioStreamBuilder_setContentType(b, AAUDIO_CONTENT_TYPE_SONIFICATION);
@@ -340,9 +343,15 @@ static int au_open(aout *a) {   // 0 = 声卡开好了；-1 = 开不了（a->au 
     aaudio_result_t r = AAudioStreamBuilder_openStream(b, &a->au);
     AAudioStreamBuilder_delete(b);
     if (r != AAUDIO_OK) { a->au = NULL; LOG("【红】AAudio 打开失败 %d（%s）：这一路改用静音接收端（不出声）", (int)r, AAudio_convertResultToText(r)); return -1; }
+    // 默认把 AAudio 缓冲收紧到 2 个 burst（Android 官方低延迟推荐值；DM_AUDIO_FAST=0 可退回系统默认）。
+    // Tighten AAudio buffer size to 2 bursts (Android low-latency best practice; DM_AUDIO_FAST=0 restores default).
+    if (fast_on) {
+        int32_t burst = AAudioStream_getFramesPerBurst(a->au);
+        if (burst > 0) AAudioStream_setBufferSizeInFrames(a->au, burst * 2);
+    }
     if (a->mix) LOG("audio：游戏给 6 声道（5.1）→ 交给声卡前自己下混成双声道（中置 / 后环绕 ×0.707 并入左右，低音不并入，整体 −3 dB、饱和截断）");
-    LOG("audio：AAudio 流 %d Hz %d 声道，性能模式 %d，每次回调 %d 帧，缓冲 %d / %d 帧", AAudioStream_getSampleRate(a->au), AAudioStream_getChannelCount(a->au),
-        (int)AAudioStream_getPerformanceMode(a->au), AAudioStream_getFramesPerBurst(a->au), AAudioStream_getBufferSizeInFrames(a->au), AAudioStream_getBufferCapacityInFrames(a->au));
+    LOG("audio：AAudio 流 %d Hz %d 声道，共享模式 %d，性能模式 %d，每次回调 %d 帧，缓冲 %d / %d 帧", AAudioStream_getSampleRate(a->au), AAudioStream_getChannelCount(a->au),
+        (int)AAudioStream_getSharingMode(a->au), (int)AAudioStream_getPerformanceMode(a->au), AAudioStream_getFramesPerBurst(a->au), AAudioStream_getBufferSizeInFrames(a->au), AAudioStream_getBufferCapacityInFrames(a->au));
     return 0;
 }
 static int dev_start(aout *a) { return AAudioStream_requestStart(a->au) == AAUDIO_OK ? 0 : -1; }
