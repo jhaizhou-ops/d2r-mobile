@@ -99,7 +99,7 @@ final class SaveTransfer {
                 File root = savesRoot(in);
                 if (root == null) {
                     File rejected = unused(new File(game, IMPORT_DIR + ".rejected-" + stamp));
-                    if (!in.renameTo(rejected)) throw new IOException("rename " + IMPORT_DIR);
+                    moveDir(in, rejected);
                     out.add(new Result(IMPORT_REJECTED, rejected.getName()));
                 } else out.add(importFrom(game, root, in, save, stamp));
             } catch (IOException e) { out.add(new Result(FAILED, reason(e))); }
@@ -176,7 +176,7 @@ final class SaveTransfer {
         // 加完：save-import 改不了名也不算失败（下次打开再导一遍，已有的都会跳过）
         // Done adding: failing to rename save-import is not a failure (the next start imports again, and everything already there is skipped)
         File done = unused(new File(game, IMPORT_DIR + ".done-" + stamp));
-        in.renameTo(done);
+        try { moveDir(in, done); } catch (IOException ignored) { }
         return new Result(IMPORTED, added.length() == 0 ? null : added.toString(), skipped.length() == 0 ? null : skipped.toString(), merge);
     }
 
@@ -364,7 +364,36 @@ final class SaveTransfer {
         Files.write(new File(part, SOURCE_FILE).toPath(), (source + "\n").getBytes(StandardCharsets.US_ASCII));
         File parent = to.getParentFile();
         if (parent != null && !parent.isDirectory() && !parent.mkdirs()) throw new IOException("mkdir " + parent.getName());
-        if (!part.renameTo(to)) { deleteTree(part); throw new IOException("rename " + to.getName()); }
+        try { moveDir(part, to); } catch (IOException e) { try { deleteTree(part); } catch (IOException ignored) { } throw e; }
+    }
+
+    // 只给单测用：置位后 moveDir 当作改名被拒，走拷贝那条路
+    // For the unit test only: when set, moveDir treats the rename as refused and takes the copy path
+    static boolean refuseRenameForTest;
+
+    // 把文件夹挪到位（都在 Download 下：导出那份，以及 save-import 改成 .done / .rejected）。先 File.renameTo；被拒时用 Files.move 再试一次，
+    // 好拿到系统给的原因；还不行就整份拷过去，拷完删掉原处。#281：三星 Android 17 的 Download 里改文件夹名被拒，导出拷好的整份被扔掉。
+    // 拷到一半出错：删掉拷了一半的目标、原处不动，再报错，错误里带改名被拒的原因。拷完删原处失败不算失败（挪到位的那份已经齐了）。
+    // Move a folder into place (all in Download: the export copy, and save-import becoming .done / .rejected). File.renameTo first; when it is
+    // refused, try Files.move once more to get the system's reason; if that fails too, copy the whole folder over and delete the original afterwards.
+    // #281: on a Samsung with Android 17, renaming a folder in Download is refused, and the finished export copy was thrown away.
+    // If the copy fails halfway, the half-copied target is deleted, the original is left as it was, and the error (with the reason the rename was
+    // refused) is thrown. Failing to delete the original after a complete copy is not a failure (the moved copy is already whole).
+    static void moveDir(File from, File to) throws IOException {
+        if (!refuseRenameForTest && from.renameTo(to)) return;
+        String why;
+        try {
+            if (refuseRenameForTest) throw new IOException("refused (test)");
+            Files.move(from.toPath(), to.toPath());
+            return;
+        } catch (IOException e) { why = reason(e); }
+        try {
+            copyTree(from, to, new byte[1 << 16]);
+        } catch (IOException e) {
+            try { deleteTree(to); } catch (IOException ignored) { }
+            throw new IOException("rename " + to.getName() + " (" + why + "); copy: " + reason(e));
+        }
+        try { deleteTree(from); } catch (IOException ignored) { }
     }
 
     private static File unused(File f) {
