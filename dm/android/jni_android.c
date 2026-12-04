@@ -311,6 +311,9 @@ JNIEXPORT jint JNICALL Java_com_xiaoboluo_d2r_DmActivity_nativeStart(JNIEnv *env
     // word for word what rewriting on the spot gives, it saves about 100 ms of rewrite CPU per camp entry (menus, entering the
     // camp, frames where a new monster or spell appears); the cost is the kept shaders a session does not load, about 6-13 MB.
     setenv("DM_GFX_SHADER_REUSE", "1", 0);
+    // 可跳过的混合/粒子绘制在首次遇到未缓存管线时改由后台线程编译（引擎的 gfx-async-pipelines；标记文件仍优先），避免新法术/新场景首见时阻塞画面 18-50 ms；热缓存下零跳过。
+    // Skippable blended/particle draws compile uncached pipelines on a background thread (the engine's gfx-async-pipelines; a marker file still wins), avoiding 18-50 ms first-seen hitches on new spells/areas; zero skips with a warm cache.
+    setenv("DM_GFX_ASYNC_PIPELINES", "1", 0);
     // 顶点与索引的跨帧副本缺省开（引擎的 gfx-vcache；靠 nvn_dirty.c 的写保护脏页跟踪，标记文件仍优先）：营地 CPU 少约 0.7 ms。
     // Cross-frame vertex and index copies on by default (the engine's gfx-vcache, through nvn_dirty.c's write-protect
     // tracking; a marker file still wins): about 0.7 ms less CPU per camp frame on the Redmi K50 Ultra.
