@@ -2854,9 +2854,13 @@ Buffer patch(uint64_t address,size_t copy,const Buffer &src){
 // cam_ok = false：按正交视锥剔除的计算着色器，读原版
 // cam_ok = false: the compute shader that culls against the orthographic frustum, which reads the original
 Buffer uniform_snapshot(uint64_t address,size_t copy,bool cam_ok=true){
-    if(g_ui_moff!=0 && address==g_ui_moff_addr && copy>=64){   // 界面下移：投影矩阵另拷一份加纵向偏移，不进快照缓存 | UI shift: a separate copy of the projection matrix with a vertical offset, kept out of the snapshot caches
-        Buffer src=uniform_snapshot_cached(address,copy);Buffer b=stream_buffer(uniform_range(copy),src.mapped,copy);
-        float m[16],o=float(g_ui_moff);memcpy(m,b.mapped,64);m[1]+=o*m[3];m[5]+=o*m[7];m[9]+=o*m[11];m[13]+=o*m[15];memcpy(b.mapped,m,64);b.flush();return b;}
+    if(g_ui_moff!=0 && address==g_ui_moff_addr && copy>=64){   // 界面下移：投影矩阵另拷一份加纵向偏移，按 (epoch, 源快照缓冲与偏移, 长度, moff) 缓存免每笔界面绘制重拷 | UI shift: cache the vertically-shifted projection matrix per (epoch, src snapshot, copy, moff) instead of re-allocating on every UI draw
+        Buffer src=uniform_snapshot_cached(address,copy);
+        static struct {uint64_t epoch=0;VkBuffer src_buf=VK_NULL_HANDLE;VkDeviceSize src_off=0;size_t copy=0;double moff=0;Buffer buf;} ui_shift;
+        if(ui_shift.epoch==snapshot_epoch && ui_shift.src_buf==src.buffer && ui_shift.src_off==src.offset && ui_shift.copy==copy && ui_shift.moff==g_ui_moff)return ui_shift.buf;
+        Buffer b=stream_buffer(uniform_range(copy),src.mapped,copy);
+        float m[16],o=float(g_ui_moff);memcpy(m,b.mapped,64);m[1]+=o*m[3];m[5]+=o*m[7];m[9]+=o*m[11];m[13]+=o*m[15];memcpy(b.mapped,m,64);b.flush();
+        ui_shift={snapshot_epoch,src.buffer,src.offset,copy,g_ui_moff,b};return b;}
     Buffer b=uniform_snapshot_cached(address,copy);
     return cam_ok && cam::mode()>0?cam::patch(address,copy,b):b;
 }
@@ -3002,7 +3006,7 @@ void descriptors(Descriptors &out,Commands &commands,bool compute){
     // ktag (which part of the key each word is) only feeds the keydiff census, so it is filled on timed frames only (one in
     // perf_sample); a miss without tags skips the census. A/B target ktag tags every frame again.
     const bool tags=timing_now()!=nullptr || ab_off("ktag");
-    bool ok=desc_memo_enabled && !compute && !capture.active && !provenance_file && g_ui_moff==0;
+    bool ok=desc_memo_enabled && !compute && !capture.active && !provenance_file;
     if(ok){CPU_SCOPE(Descriptor);
         static std::vector<DynUbo> dyn_ubos;dyn_ubos.clear();
         bool no_ubo=false;const unsigned dmode=dyn_mode_for(false,&no_ubo);memo_dyn_ok=dmode!=0 || no_ubo;
@@ -3020,7 +3024,8 @@ void descriptors(Descriptors &out,Commands &commands,bool compute){
                     switch(b.source){
                     case XBG_SOURCE_UNIFORM:case XBG_SOURCE_STORAGE:{if(slot>=16){ok=false;break;}auto r=b.source==XBG_SOURCE_UNIFORM?state.ub[ns][slot]:state.sb[ns][slot];
                         if(UBO_DYN(dmode,b) && b.source==XBG_SOURCE_UNIFORM && r.address && r.size){size_t copy=cam::bound(r.address,std::min<size_t>(r.size,b.bytes?b.bytes:65536),r.size,true);key.push_back(copy);if(tags)ktag.push_back(2);dyn_ubos.push_back({(uint64_t(b.binding)<<32)|element,r.address,copy});} // address only moves the dynamic offset
-                        else{key.push_back(r.address);key.push_back(r.size);if(tags){ktag.push_back(b.source==XBG_SOURCE_UNIFORM?3:10);ktag.push_back(4);}}break;}
+                        else{if(g_ui_moff!=0 && b.source==XBG_SOURCE_UNIFORM && r.address==g_ui_moff_addr){ok=false;break;} // 非动态 UBO 直接写进描述符集，界面下移时跳过 memo | non-dynamic UBO is baked into the set; skip memo when shifted
+                            key.push_back(r.address);key.push_back(r.size);if(tags){ktag.push_back(b.source==XBG_SOURCE_UNIFORM?3:10);ktag.push_back(4);}}break;}
                     case XBG_SOURCE_SUPPORT:key.push_back((uint64_t(uint32_t(state.viewport.width))<<32)|uint32_t(state.viewport.height));key.push_back(state.color.alpha_func);if(tags){ktag.push_back(5);ktag.push_back(6);}break;
                     case XBG_SOURCE_C1:break;
                     case XBG_SOURCE_DRIVER0:case XBG_SOURCE_DRIVER2:key.push_back(UBO_DYN(dmode,b)?uint64_t(0xD0D0+b.source):(b.source==XBG_SOURCE_DRIVER0?tex_gen[ns]:buf_gen[ns]));if(tags)ktag.push_back(7);break; // dynamic: block rebuilt from the current state on every hit (driver_block); otherwise its offset is baked into the set
