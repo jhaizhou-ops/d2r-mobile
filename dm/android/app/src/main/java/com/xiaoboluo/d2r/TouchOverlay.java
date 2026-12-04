@@ -150,7 +150,10 @@ public final class TouchOverlay extends View {
         cancelTouches(); resizeNative();
     }
     @Override protected void onAttachedToWindow() {
-        super.onAttachedToWindow(); running=true; drawnValid=false; invalidate(); Choreographer.getInstance().postFrameCallback(poll);
+        super.onAttachedToWindow();
+        // 禁用 Android VSYNC 触控合批缓冲，把高刷屏摇杆与拖拽输入延迟压到最低。
+        // Disable Android VSYNC touch batching for minimal joystick/drag input latency.
+        if (android.os.Build.VERSION.SDK_INT >= 30) requestUnbufferedDispatch(android.view.InputDevice.SOURCE_CLASS_POINTER); running=true; drawnValid=false; invalidate(); Choreographer.getInstance().postFrameCallback(poll);
     }
     @Override protected void onDetachedFromWindow() {
         running=false; Choreographer.getInstance().removeFrameCallback(poll); cancelTouches(); super.onDetachedFromWindow();
@@ -188,6 +191,7 @@ public final class TouchOverlay extends View {
     @Override public boolean onTouchEvent(MotionEvent e) {
         if (!inputEnabled) return false;
         int action=e.getActionMasked(), index=e.getActionIndex();
+        if (action==MotionEvent.ACTION_DOWN && android.os.Build.VERSION.SDK_INT < 30) requestUnbufferedDispatch(e);
         if (action==MotionEvent.ACTION_DOWN || action==MotionEvent.ACTION_POINTER_DOWN) {
             for (int s=0;s<16;++s) if (pointerIds[s]<0) {
                 pointerIds[s]=e.getPointerId(index); event(e,index,0,s); break;
