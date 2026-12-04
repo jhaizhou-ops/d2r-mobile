@@ -114,7 +114,7 @@ ht -t nca --basenca="$BASE" --exefsdir="$OUT.part/ExeFS" --romfsdir="$OUT.part/R
 # Version check: main must be one of the supported versions; sdk / subsdk0 are the same in both
 ok=1
 got=$(shasum -a 256 "$OUT.part/ExeFS/main" 2> /dev/null | cut -c1-64); v=$(echo "$SUP" | awk -v h="$got" '$1 == h { print $2 }')
-if [ -n "$v" ]; then echo "  ✓ main（$v）"; else echo "  ✗ main 不是已适配的版本 | is not a supported version (${got:-文件不在 | file missing})"; ok=0; fi
+if [ -n "$v" ]; then echo "  ✓ main($v)"; else echo "  ✗ main 不是已适配的版本 | is not a supported version (${got:-文件不在 | file missing})"; ok=0; fi
 while read -r want name; do
   got=$(shasum -a 256 "$OUT.part/ExeFS/$name" 2> /dev/null | cut -c1-64)
   if [ "$got" = "$want" ]; then echo "  ✓ $name"; else echo "  ✗ $name 不对 | does not match (${got:-文件不在 | file missing})"; ok=0; fi
