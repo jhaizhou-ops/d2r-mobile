@@ -13,6 +13,7 @@
 #include <vector>
 #include <string>
 #include <mutex>
+#include <thread>
 #include <atomic>
 #include <condition_variable>
 #include <chrono>
@@ -44,7 +45,7 @@ std::mutex window_mutex;std::condition_variable window_cv;
 // Serialize Vulkan callers separately; never hold the UI window lock across GPU waits.
 std::mutex render_mutex;
 ANativeWindow *desired=nullptr,*active=nullptr;uint64_t generation=0,active_generation=0;
-VkInstance instance;VkPhysicalDevice physical;VkDevice device;VkQueue queue;uint32_t family;
+VkInstance instance;VkPhysicalDevice physical;VkDevice device;VkQueue queue,present_queue;uint32_t family;
 VkSurfaceKHR surface;VkSwapchainKHR swapchain;VkFormat swap_format;VkExtent2D extent;
 VkSurfaceTransformFlagBitsKHR created_transform;VkExtent2D created_surface_extent;
 // 无旋转 blit 由系统合成器旋转；记录属性以免 SUBOPTIMAL 触发逐帧重建。
@@ -63,6 +64,53 @@ VkSemaphore acquired;std::vector<VkSemaphore> finished;VkFence fence;bool ready=
 // ALL_COMMANDS and its release retires with a later submission, which covers this blit in queue order.
 bool overlap=false;VkCommandPool overlap_pool;VkCommandBuffer overlap_command;VkSemaphore overlap_acquired;VkFence overlap_fence;
 bool in_flight[2];unsigned flight=0;
+// 异步呈现线程与独立呈现队列（队列数 >= 2 时无锁，单队列时用 queue_mutex 仅保护 VkQueue 调用）：
+// 把 vkQueuePresentKHR 的 Binder IPC / 合成器阻塞移出渲染翻译线程，使其与下一帧命令录制并行。标记 gfx-async-present = 0 或 DM_GFX_ASYNC_PRESENT=0 可关。
+// Async present worker + dedicated present queue (lock-free when queueCount >= 2; single-queue fallback guards only VkQueue calls with queue_mutex):
+// moves vkQueuePresentKHR Binder IPC / compositor waits off the translation thread so they overlap next-frame command recording. Marker gfx-async-present = 0 or DM_GFX_ASYNC_PRESENT=0 disables.
+std::mutex queue_mutex;
+void vk_queue_lock(void*){queue_mutex.lock();}
+void vk_queue_unlock(void*){queue_mutex.unlock();}
+bool async_present_enabled=true;
+std::mutex ap_mutex;std::condition_variable ap_cv;std::thread async_present_thread;
+bool ap_started=false,ap_stop=false,ap_pending=false;
+VkSwapchainKHR ap_swapchain=VK_NULL_HANDLE;VkSemaphore ap_wait=VK_NULL_HANDLE;uint32_t ap_index=0;bool ap_rebuild=false;
+VkResult ap_last_result=VK_SUCCESS;bool ap_last_rebuild=false;
+
+void async_present_worker(){
+    pthread_setname_np(pthread_self(),"vk-present");
+    for(;;){
+        VkSwapchainKHR sc;VkSemaphore sem;uint32_t idx;bool reb;
+        {std::unique_lock<std::mutex> l(ap_mutex);ap_cv.wait(l,[]{return ap_stop||ap_pending;});
+         if(ap_stop&&!ap_pending)return;
+         sc=ap_swapchain;sem=ap_wait;idx=ap_index;reb=ap_rebuild;}
+        VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+        pi.waitSemaphoreCount=1;pi.pWaitSemaphores=&sem;pi.swapchainCount=1;pi.pSwapchains=&sc;pi.pImageIndices=&idx;
+        VkResult pr;
+        if(present_queue!=queue){XTRACE_BEGIN("dm-queue-present-async");pr=vkQueuePresentKHR(present_queue,&pi);XTRACE_END();}
+        else{std::lock_guard<std::mutex> ql(queue_mutex);XTRACE_BEGIN("dm-queue-present-async");pr=vkQueuePresentKHR(queue,&pi);XTRACE_END();}
+        {std::lock_guard<std::mutex> l(ap_mutex);ap_last_result=pr;ap_last_rebuild=reb;ap_pending=false;}
+        ap_cv.notify_all();
+    }
+}
+void async_present_start(){
+    if(!ap_started){ap_stop=false;ap_pending=false;ap_last_result=VK_SUCCESS;ap_last_rebuild=false;
+        async_present_thread=std::thread(async_present_worker);ap_started=true;}
+}
+VkResult async_present_drain(bool *out_rebuild=nullptr){
+    if(!ap_started){if(out_rebuild)*out_rebuild=false;return VK_SUCCESS;}
+    std::unique_lock<std::mutex> l(ap_mutex);ap_cv.wait(l,[]{return !ap_pending;});
+    VkResult r=ap_last_result;bool reb=ap_last_rebuild;ap_last_result=VK_SUCCESS;ap_last_rebuild=false;
+    if(out_rebuild)*out_rebuild=reb;
+    return r;
+}
+void async_present_stop(){
+    if(!ap_started)return;
+    {std::lock_guard<std::mutex> l(ap_mutex);ap_stop=true;}
+    ap_cv.notify_all();
+    if(async_present_thread.joinable())async_present_thread.join();
+    ap_started=false;ap_pending=false;
+}
 // Diagnostic (marker gfx-present-timing; overlap mode): GPU time of each present's clear and blit, from two timestamps per
 // in-flight frame, read once that frame's fence has signalled; averaged over 300 presents.
 bool present_timing=false;VkQueryPool present_queries=VK_NULL_HANDLE;bool present_stamped[2];double present_tick_ns=1,present_gpu_ns=0;unsigned present_timed=0;
@@ -103,12 +151,14 @@ void destroy_present_semaphores(){for(auto s:finished)if(s)vkDestroySemaphore(de
 // which is not the explicit presentation-fence guarantee of swapchain_maintenance1.
 void destroy_swap(){destroy_present_semaphores();if(swapchain)vkDestroySwapchainKHR(device,swapchain,nullptr);swapchain=VK_NULL_HANDLE;images.clear();if(surface)vkDestroySurfaceKHR(instance,surface,nullptr);surface=VK_NULL_HANDLE;if(active)ANativeWindow_release(active);active=nullptr;}
 void cleanup_initialization(){
-    if(queue)vkQueueWaitIdle(queue);
+    async_present_stop();xbg_game_set_queue_lock(nullptr,nullptr,nullptr);
+    if(present_queue&&present_queue!=queue)vkQueueWaitIdle(present_queue);
+    if(queue){std::lock_guard<std::mutex> ql(queue_mutex);vkQueueWaitIdle(queue);}
     if(device){if(fence)vkDestroyFence(device,fence,nullptr);if(acquired)vkDestroySemaphore(device,acquired,nullptr);if(command_pool)vkDestroyCommandPool(device,command_pool,nullptr);}
     fence=VK_NULL_HANDLE;acquired=VK_NULL_HANDLE;command_pool=VK_NULL_HANDLE;command=VK_NULL_HANDLE;
     if(device){if(overlap_fence)vkDestroyFence(device,overlap_fence,nullptr);if(overlap_acquired)vkDestroySemaphore(device,overlap_acquired,nullptr);if(overlap_pool)vkDestroyCommandPool(device,overlap_pool,nullptr);}
     overlap_fence=VK_NULL_HANDLE;overlap_acquired=VK_NULL_HANDLE;overlap_pool=VK_NULL_HANDLE;overlap_command=VK_NULL_HANDLE;overlap=false;in_flight[0]=in_flight[1]=false;flight=0;
-    destroy_swap();if(device)vkDestroyDevice(device,nullptr);device=VK_NULL_HANDLE;queue=VK_NULL_HANDLE;
+    destroy_swap();if(device)vkDestroyDevice(device,nullptr);device=VK_NULL_HANDLE;queue=VK_NULL_HANDLE;present_queue=VK_NULL_HANDLE;
     if(instance)vkDestroyInstance(instance,nullptr);instance=VK_NULL_HANDLE;physical=VK_NULL_HANDLE;
 }
 // 刷新率投票：App 不投票时，安卓（MIUI）让这个表面跑 60 Hz，尽管屏和系统设置都允许 120。投 120 Hz 不改 60 帧的出图节奏（nvn_pace_hz），
@@ -230,17 +280,22 @@ int present(void*,void*,VkImage source,VkFormat source_format,uint32_t width,uin
         vlog("Present at the window size %dx%d (picture %dx%d keeps its aspect; marker gfx-present-native) result=%d",win_w,win_h,w,h,g);}
     // 后台等待释放UI锁；保留同一源帧，恢复并真正呈现后才返回成功。
     // Suspend without the UI lock; keep this source frame until it is presented.
+    {bool prev_reb=false;VkResult prev_pr=async_present_drain(&prev_reb);
+     if(prev_pr==VK_ERROR_SURFACE_LOST_KHR){uint64_t bad=active_generation;if(present_queue&&present_queue!=queue)vkQueueWaitIdle(present_queue);if(queue){std::lock_guard<std::mutex> ql(queue_mutex);vkQueueWaitIdle(queue);}destroy_swap();wait_window_change(bad);continue;}
+     if(prev_pr==VK_ERROR_OUT_OF_DATE_KHR){swap_dirty=true;wait_resize();continue;}
+     if(prev_pr!=VK_SUCCESS&&prev_pr!=VK_SUBOPTIMAL_KHR){if(present_queue&&present_queue!=queue)vkQueueWaitIdle(present_queue);if(queue){std::lock_guard<std::mutex> ql(queue_mutex);vkQueueWaitIdle(queue);}return prev_pr;}
+     if((prev_reb||prev_pr==VK_SUBOPTIMAL_KHR)&&surface_properties_changed())swap_dirty=true;}
     wait_window();
     VkResult r;
     if(!surface||window_changed()){
-        if((r=vkQueueWaitIdle(queue)))return r;
+        {if(present_queue&&present_queue!=queue)vkQueueWaitIdle(present_queue);std::lock_guard<std::mutex> ql(queue_mutex);if((r=vkQueueWaitIdle(queue)))return r;}
         r=VkResult(create_surface());
         if(r==VK_NOT_READY)continue;
         if(r==VK_ERROR_SURFACE_LOST_KHR){uint64_t bad=active_generation;destroy_swap();wait_window_change(bad);continue;}
         if(r)return r;swap_dirty=true;
     }
     if(swap_dirty){
-        if((r=vkQueueWaitIdle(queue)))return r;
+        {if(present_queue&&present_queue!=queue)vkQueueWaitIdle(present_queue);std::lock_guard<std::mutex> ql(queue_mutex);if((r=vkQueueWaitIdle(queue)))return r;}
         r=VkResult(create_swap());
         if(r==VK_NOT_READY||r==VK_ERROR_OUT_OF_DATE_KHR){wait_resize();continue;}
         if(r==VK_ERROR_SURFACE_LOST_KHR){uint64_t bad=active_generation;destroy_swap();wait_window_change(bad);continue;}
@@ -256,7 +311,7 @@ int present(void*,void*,VkImage source,VkFormat source_format,uint32_t width,uin
     uint32_t index=0;XTRACE_BEGIN("dm-acquire");r=vkAcquireNextImageKHR(device,swapchain,50000000ull,acq,VK_NULL_HANDLE,&index);XTRACE_END();
     if(r==VK_TIMEOUT||r==VK_NOT_READY)continue;
     if(r==VK_ERROR_OUT_OF_DATE_KHR){swap_dirty=true;wait_resize();continue;}
-    if(r==VK_ERROR_SURFACE_LOST_KHR){if((r=vkQueueWaitIdle(queue)))return r;uint64_t bad=active_generation;destroy_swap();wait_window_change(bad);continue;}
+    if(r==VK_ERROR_SURFACE_LOST_KHR){{if(present_queue&&present_queue!=queue)vkQueueWaitIdle(present_queue);std::lock_guard<std::mutex> ql(queue_mutex);if((r=vkQueueWaitIdle(queue)))return r;}uint64_t bad=active_generation;destroy_swap();wait_window_change(bad);continue;}
     bool rebuild=r==VK_SUBOPTIMAL_KHR;if(r!=VK_SUCCESS&&!rebuild)return r;
     r=vkResetCommandPool(device,pool,0);if(r)return r;VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};bi.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;if((r=vkBeginCommandBuffer(cmd,&bi)))return r;
     bool stamp=present_timing && overlap;if(stamp && !present_queries){VkQueryPoolCreateInfo q{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};q.queryType=VK_QUERY_TYPE_TIMESTAMP;q.queryCount=4;if(vkCreateQueryPool(device,&q,nullptr,&present_queries))stamp=false;
@@ -292,7 +347,7 @@ int present(void*,void*,VkImage source,VkFormat source_format,uint32_t width,uin
     barrier.oldLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;barrier.newLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;barrier.dstAccessMask=0;vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,0,0,nullptr,0,nullptr,1,&barrier);
     if(stamp){vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,present_queries,f*2+1);present_stamped[f]=true;}
     if((r=vkEndCommandBuffer(cmd)))return r;VkPipelineStageFlags stage=VK_PIPELINE_STAGE_TRANSFER_BIT;VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};submit.waitSemaphoreCount=1;submit.pWaitSemaphores=&acq;submit.pWaitDstStageMask=&stage;submit.commandBufferCount=1;submit.pCommandBuffers=&cmd;submit.signalSemaphoreCount=1;submit.pSignalSemaphores=&finished[index];
-    if((r=vkQueueSubmit(queue,1,&submit,done)))return r;in_flight[f]=true;VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};pi.waitSemaphoreCount=1;pi.pWaitSemaphores=&finished[index];pi.swapchainCount=1;pi.pSwapchains=&swapchain;pi.pImageIndices=&index;
+    {std::lock_guard<std::mutex> ql(queue_mutex);if((r=vkQueueSubmit(queue,1,&submit,done)))return r;}in_flight[f]=true;VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};pi.waitSemaphoreCount=1;pi.pWaitSemaphores=&finished[index];pi.swapchainCount=1;pi.pSwapchains=&swapchain;pi.pImageIndices=&index;
 #ifdef __OHOS__
     // 期望上屏时刻（鸿蒙 SET_DESIRED_PRESENT_TIMESTAMP）：上屏节奏 = 上次期望时刻 + 一个出图档周期；早到的帧由合成器按时放出，翻译线程不等；
     // 落后时从当前时刻重新起拍。翻译完成时刻的抖动（±5 ms）不再让一帧在屏上停 3 或 5 个刷新。DM_PRESENT_TS=0 关。
@@ -302,11 +357,16 @@ int present(void*,void*,VkImage source,VkFormat source_format,uint32_t width,uin
      if(on&&per>0&&active){timespec ts;clock_gettime(CLOCK_MONOTONIC,&ts);int64_t now=int64_t(ts.tv_sec)*1000000000+ts.tv_nsec,p=int64_t(per*1e9),next=tgt?tgt+p:now;
       if(tgt&&now>tgt+p+2000000)dm_present_late.fetch_add(1,std::memory_order_relaxed);if(next<now)next=now;if(next>now+2*p)next=now+p;tgt=next;OH_NativeWindow_NativeWindowHandleOpt(active,SET_DESIRED_PRESENT_TIMESTAMP,next);}}
 #endif
-    XTRACE_BEGIN("dm-queue-present");VkResult pr=vkQueuePresentKHR(queue,&pi);XTRACE_END();
+    if(overlap&&async_present_enabled){
+        async_present_start();
+        {std::lock_guard<std::mutex> l(ap_mutex);ap_swapchain=swapchain;ap_wait=finished[index];ap_index=index;ap_rebuild=rebuild;ap_pending=true;}
+        ap_cv.notify_one();flight^=1;return 0;
+    }
+    VkResult pr;{std::lock_guard<std::mutex> ql(queue_mutex);XTRACE_BEGIN("dm-queue-present");pr=vkQueuePresentKHR(queue,&pi);XTRACE_END();}
     // 呈现失败时先排空，拆除路径要求队列空闲。
     // Drain a failed present before teardown, which requires an idle queue.
     if(overlap){flight^=1;if(pr!=VK_SUCCESS && pr!=VK_SUBOPTIMAL_KHR && (r=vkQueueWaitIdle(queue)))return r;}
-    else{if((r=vkWaitForFences(device,1,&done,VK_TRUE,10000000000ull)))return r;if((r=vkResetFences(device,1,&done)))return r;in_flight[0]=false;if((r=vkQueueWaitIdle(queue)))return r;}
+    else{if((r=vkWaitForFences(device,1,&done,VK_TRUE,10000000000ull)))return r;if((r=vkResetFences(device,1,&done)))return r;in_flight[0]=false;{if(present_queue&&present_queue!=queue)vkQueueWaitIdle(present_queue);std::lock_guard<std::mutex> ql(queue_mutex);if((r=vkQueueWaitIdle(queue)))return r;}}
     if(pr==VK_ERROR_SURFACE_LOST_KHR){uint64_t bad=active_generation;destroy_swap();wait_window_change(bad);continue;}
     if(pr==VK_ERROR_OUT_OF_DATE_KHR){swap_dirty=true;wait_resize();continue;}
     if(pr!=VK_SUCCESS&&pr!=VK_SUBOPTIMAL_KHR)return pr;
@@ -348,7 +408,7 @@ extern "C" int dm_android_vk_initialize(const char *path,char *error,size_t byte
     // Diagnostic (marker gfx-pipe-stats): the driver's per-pipeline statistics (VK_KHR_pipeline_executable_properties).
     VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR pef{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR};
     if(FILE *ps=[&]{std::string dir=path;size_t cut=dir.find_last_of('/');return fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-pipe-stats").c_str(),"rb");}()){fclose(ps);dext.push_back(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);pef.pipelineExecutableInfo=VK_TRUE;pef.pNext=draw.pNext;draw.pNext=&pef;}
-    float priority=1;VkDeviceQueueCreateInfo qc{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};qc.queueFamilyIndex=family;qc.queueCount=1;qc.pQueuePriorities=&priority;VkDeviceCreateInfo dc{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};dc.pNext=&draw;dc.pEnabledFeatures=&features.features;dc.queueCreateInfoCount=1;dc.pQueueCreateInfos=&qc;dc.enabledExtensionCount=uint32_t(dext.size());dc.ppEnabledExtensionNames=dext.data();if((r=vkCreateDevice(physical,&dc,nullptr,&device)))return fail("vkCreateDevice",r);vkGetDeviceQueue(device,family,0,&queue);
+    uint32_t qcount=q[family].queueCount>=2?2:1;float priorities[2]={1.0f,1.0f};VkDeviceQueueCreateInfo qc{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};qc.queueFamilyIndex=family;qc.queueCount=qcount;qc.pQueuePriorities=priorities;VkDeviceCreateInfo dc{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};dc.pNext=&draw;dc.pEnabledFeatures=&features.features;dc.queueCreateInfoCount=1;dc.pQueueCreateInfos=&qc;dc.enabledExtensionCount=uint32_t(dext.size());dc.ppEnabledExtensionNames=dext.data();if((r=vkCreateDevice(physical,&dc,nullptr,&device)))return fail("vkCreateDevice",r);vkGetDeviceQueue(device,family,0,&queue);if(qcount>=2)vkGetDeviceQueue(device,family,1,&present_queue);else present_queue=queue;vlog("Present queue: %s (family=%u queueCount=%u)",present_queue!=queue?"dedicated":"shared",family,q[family].queueCount);
     for(;;){
         wait_window();
         if(!surface||window_changed()){
@@ -375,6 +435,12 @@ extern "C" int dm_android_vk_initialize(const char *path,char *error,size_t byte
     if(overlap){if((r=vkCreateCommandPool(device,&cp,nullptr,&overlap_pool)))return fail("Present command pool",r);ca.commandPool=overlap_pool;if((r=vkAllocateCommandBuffers(device,&ca,&overlap_command)))return fail("Present command",r);
         if((r=vkCreateSemaphore(device,&sc,nullptr,&overlap_acquired)))return fail("Acquire semaphore",r);if((r=vkCreateFence(device,&fc,nullptr,&overlap_fence)))return fail("Present fence",r);}
     vlog("Present overlap=%d (marker gfx-present-overlap)",int(overlap));
+    {std::string dir=path;size_t cut=dir.find_last_of("/");std::string base=cut==std::string::npos?dir:dir.substr(0,cut);
+     async_present_enabled=true;
+     if(FILE *m=fopen((base+"/gfx-async-present").c_str(),"rb")){async_present_enabled=fgetc(m)!=48;fclose(m);}
+     else if(const char *e=getenv("DM_GFX_ASYNC_PRESENT")){async_present_enabled=atoi(e)!=0;}
+     vlog("Present async=%d (marker gfx-async-present)",int(async_present_enabled));}
+    if(present_queue==queue)xbg_game_set_queue_lock(vk_queue_lock,vk_queue_unlock,nullptr);
     shader_path=path;dm_vk_config config{};config.size=sizeof(config);config.game.size=sizeof(config.game);config.game.physical=physical;config.game.device=device;config.game.queue=queue;config.game.queue_family=family;config.game.enabled_core=features.features;config.game.enabled_shader_draw_parameters=draw.shaderDrawParameters;config.game.fence_timeout_ns=10000000000ull;config.game.shader_directory=shader_path.c_str();config.game.present=present;config.game.log=log_message;config.game.fatal=fatal;config.sampler_mirror_clamp_to_edge=mirror;config.has_window=has_window;config.display_hz=0; // Query actual display refresh in frontend; do not guess 60 Hz.
     int status=dm_vk_initialize(&config,error,bytes);if(!status)ready=true;else cleanup_initialization();return status;
 }
