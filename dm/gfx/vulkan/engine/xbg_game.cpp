@@ -1101,8 +1101,72 @@ template<class T> struct SnapAlloc {
 };
 using SnapMap=std::map<std::pair<uint64_t,uint64_t>,Buffer,std::less<std::pair<uint64_t,uint64_t>>,SnapAlloc<std::pair<const std::pair<uint64_t,uint64_t>,Buffer>>>;
 static_assert(std::is_trivially_destructible<Buffer>::value,"snapshot_reset skips the map nodes' destructors");
+// 每提交扁平开放寻址快照表（4096 槽 × 2 ≈ 512 KB，稳放 L2 缓存内）：替代 std::map 红黑树在每帧 ~2,465 次快照未命中时的树遍历与插入，
+// 按 epoch+=2 零开销重置（epoch-1 作墓碑），范围失效先按 [min_addr, max_end) 快速剪枝，溢出 75% 时自动回退 SnapMap。
+// Per-submission flat open-addressed snapshot table (4096 slots x 2, ~512 KB, L2-resident): replaces std::map red-black tree
+// walks/inserts across ~2,465 snapshot misses/frame, O(1) epoch+=2 reset (epoch-1 tombstones), fast [min_addr, max_end)
+// range-invalidation reject, and automatic SnapMap fallback above 75% load.
+struct FlatSnapTable {
+    static constexpr size_t N = 4096, MASK = N - 1;
+    struct Entry { uint64_t address=0; uint32_t bytes=0, epoch=0; Buffer buffer; };
+    Entry slots[N];
+    uint32_t epoch=2;
+    uint64_t min_addr=UINT64_MAX, max_end=0;
+    std::vector<uint16_t> active;
+    bool overflow=false;
+    static inline size_t hash_key(uint64_t a, uint64_t n) {
+        uint64_t x = a * 0x9E3779B97F4A7C15ull ^ n * 0xC2B2AE3D27D4EB4Full;
+        return size_t((x ^ (x >> 31)) & MASK);
+    }
+    void reset() {
+        epoch += 2;
+        if(epoch >= UINT32_MAX - 4){for(auto &e:slots)e.epoch=0;epoch=2;}
+        active.clear(); min_addr=UINT64_MAX; max_end=0; overflow=false;
+    }
+    inline bool find(uint64_t a, uint64_t n, Buffer &out) const {
+        if(n > UINT32_MAX) return false;
+        size_t i = hash_key(a, n);
+        const uint32_t ep = epoch, tomb = ep - 1, bn = uint32_t(n);
+        for(size_t step=0; step<N; ++step) {
+            const Entry &e = slots[i];
+            if(e.epoch == ep) { if(e.address == a && e.bytes == bn){ out = e.buffer; return true; } }
+            else if(e.epoch != tomb) return false;
+            i = (i + 1) & MASK;
+        }
+        return false;
+    }
+    inline void insert(uint64_t a, uint64_t n, const Buffer &b) {
+        if(n > UINT32_MAX || active.size() >= (N * 3) / 4){ overflow = true; return; }
+        size_t i = hash_key(a, n);
+        const uint32_t ep = epoch, bn = uint32_t(n);
+        for(size_t step=0; step<N; ++step) {
+            Entry &e = slots[i];
+            if(e.epoch != ep) {
+                e.address = a; e.bytes = bn; e.epoch = ep; e.buffer = b;
+                active.push_back(uint16_t(i));
+                if(a < min_addr) min_addr = a;
+                if(a + n > max_end) max_end = a + n;
+                return;
+            }
+            if(e.address == a && e.bytes == bn){ e.buffer = b; return; }
+            i = (i + 1) & MASK;
+        }
+        overflow = true;
+    }
+    void invalidate(uint64_t address, uint64_t bytes, uint64_t &erased_cnt) {
+        if(active.empty() || address + bytes <= min_addr || address >= max_end) return;
+        const uint32_t ep = epoch, tomb = ep - 1;
+        for(uint16_t idx : active) {
+            Entry &e = slots[idx];
+            if(e.epoch == ep && address < e.address + uint64_t(e.bytes) && address + bytes > e.address) {
+                e.epoch = tomb; ++erased_cnt;
+            }
+        }
+    }
+};
+FlatSnapTable flat_snaps[2];
 SnapMap &snapshots=*new SnapMap(),&uniform_snapshots=*new SnapMap();
-void snapshot_maps_reset(){new(&snapshots) SnapMap();new(&uniform_snapshots) SnapMap();snap_arena().rewind();}
+void snapshot_maps_reset(){new(&snapshots) SnapMap();new(&uniform_snapshots) SnapMap();snap_arena().rewind();flat_snaps[0].reset();flat_snaps[1].reset();}
 uint64_t snapshot_maxlen=0;
 void desc_memo_reset();
 // Direct-mapped front for the two snapshot maps: most lookups repeat within a submission (~12k of 15k per D2R camp frame).
@@ -1116,6 +1180,7 @@ void snapshot_reset(){snapshot_maps_reset();snapshot_maxlen=0;desc_memo_reset();
 void snapshot_invalidate(uint64_t address,uint64_t bytes){
     ++snap_invalidations;if(ab_off("snapinval"))++snapshot_epoch;
     if(address<texel_hi && address+bytes>texel_lo)texel_touch(address,bytes);
+    flat_snaps[0].invalidate(address,bytes,snap_invalidated);flat_snaps[1].invalidate(address,bytes,snap_invalidated);
     uint64_t lo=address>snapshot_maxlen?address-snapshot_maxlen:0;int which=0;
     for(auto *m:{&snapshots,&uniform_snapshots}){
         for(auto it=m->lower_bound({lo,0});it!=m->end() && it->first.first<address+bytes;){uint64_t b=it->first.first,n=it->first.second,e=b+n;
@@ -1296,19 +1361,22 @@ bool lookup(uint64_t address,size_t bytes,Buffer &out){
 }
 Buffer snapshot_slow(uint64_t address,size_t bytes,VkDeviceSize align);
 Buffer snapshot(uint64_t address,size_t bytes,VkDeviceSize align=4){CPU_SCOPE(Snapshot);
+    if(!flat_snaps[0].overflow){Buffer b;if(flat_snaps[0].find(address,bytes,b)){++perf.snapshot_hits;++snap_front_hits;return b;}return snapshot_slow(address,bytes,align);}
     SnapFront &f=snap_front_for(0,address,bytes);if(f.epoch==snapshot_epoch && f.address==address && f.bytes==bytes){++perf.snapshot_hits;++snap_front_hits;return f.buffer;}
     Buffer b=snapshot_slow(address,bytes,align);f.address=address;f.bytes=bytes;f.epoch=snapshot_epoch;f.buffer=b;return b;
 }
 Buffer snapshot_slow(uint64_t address,size_t bytes,VkDeviceSize align){
-    auto key=std::make_pair(address,uint64_t(bytes));auto it=snapshots.find(key);
-    if(it!=snapshots.end()){++perf.snapshot_hits;++snap_map_hits;return it->second;}
-    {Buffer view;if(pending_view(address,bytes,align,view)){snapshots.emplace(key,view);snapshot_maxlen=std::max<uint64_t>(snapshot_maxlen,bytes);return view;}}
+    const bool fh=!flat_snaps[0].overflow;
+    auto key=std::make_pair(address,uint64_t(bytes));
+    if(!fh){auto it=snapshots.find(key);if(it!=snapshots.end()){++perf.snapshot_hits;++snap_map_hits;return it->second;}}
+    auto store=[&](const Buffer &b){if(fh){flat_snaps[0].insert(address,bytes,b);if(flat_snaps[0].overflow)snapshots.emplace(key,b);}else snapshots.emplace(key,b);snapshot_maxlen=std::max<uint64_t>(snapshot_maxlen,bytes);};
+    {Buffer view;if(pending_view(address,bytes,align,view)){store(view);return view;}}
     ++perf.snapshot_misses;perf.snapshot_bytes+=bytes;snap_site_req[snap_site<6?snap_site:0]+=bytes;if(snap_site==3){static unsigned logged=0;if(logged<40 && bytes>=65536){++logged;xbg_logf("NVN PERF storage_snapshot addr=%#llx bytes=%zu frame=%llu",(unsigned long long)address,bytes,(unsigned long long)stats.presents.load());}++storage_snap_count;if(timing_now())for(uint64_t pg=address>>12;pg<=(address+bytes-1)>>12;pg++)storage_pages.insert(pg);}   // page union: timed frames only (~4.8k inserts per D2R frame)
     cpu_access(address,bytes,1);   // a pending GPU result that only partly covers the range (or is misaligned for a view) lands first
-    if(snap_site==3 && bytes>=wtrack::min_bytes && wtrack::enabled && !ab_off("wtrack")){Buffer t;if(wtrack::snapshot(address,bytes,t)){snapshots.emplace(key,t);snapshot_maxlen=std::max<uint64_t>(snapshot_maxlen,bytes);return t;}}
-    if((snap_site==1 || snap_site==2) && vcache::enabled && !ab_off("vcache")){Buffer v;if(vcache::lookup(address,bytes,v)){snapshots.emplace(key,v);snapshot_maxlen=std::max<uint64_t>(snapshot_maxlen,bytes);return v;}}
+    if(snap_site==3 && bytes>=wtrack::min_bytes && wtrack::enabled && !ab_off("wtrack")){Buffer t;if(wtrack::snapshot(address,bytes,t)){store(t);return t;}}
+    if((snap_site==1 || snap_site==2) && vcache::enabled && !ab_off("vcache")){Buffer v;if(vcache::lookup(address,bytes,v)){store(v);return v;}}
     snap_site_bytes[snap_site<6?snap_site:0]+=bytes;
-    Buffer b=stream_buffer(bytes,reinterpret_cast<const void*>(address),bytes,false);snapshots.emplace(key,b);snapshot_maxlen=std::max<uint64_t>(snapshot_maxlen,bytes);return b;
+    Buffer b=stream_buffer(bytes,reinterpret_cast<const void*>(address),bytes,false);store(b);return b;
 }
 struct Commands {
     VkCommandBuffer command{};bool draw=false;
@@ -1462,7 +1530,10 @@ template<class F> void for_images_overlapping(uint64_t address,uint64_t bytes,F 
 // A sampled/storage read inside a draw: barrier only if the image may have been
 // written since the last full barrier, is an attachment of the open pass, or
 // needs a layout change.
-void prepare_read(Image &im,VkCommandBuffer cmd){
+// 静态只读贴图（last_write == 0）绝不会在 open_pass.images 中，快速返回免去每图线性扫描。
+// Static read-only textures (last_write == 0) are never attachments of open_pass; return early without linear scan.
+inline void prepare_read(Image &im,VkCommandBuffer cmd){
+    if(im.layout==VK_IMAGE_LAYOUT_GENERAL && (!im.last_write || (im.last_write<=barrier_seq && !open_pass.cmd)))return;
     bool in_open=open_pass.cmd && std::find(open_pass.images.begin(),open_pass.images.end(),&im)!=open_pass.images.end();
     if(im.layout!=VK_IMAGE_LAYOUT_GENERAL || im.last_write>barrier_seq || in_open){
         end_open_pass();if(im.layout!=VK_IMAGE_LAYOUT_GENERAL)im.transition(cmd,VK_IMAGE_LAYOUT_GENERAL);full_barrier(cmd);
@@ -2861,15 +2932,18 @@ Buffer uniform_snapshot(uint64_t address,size_t copy,bool cam_ok=true){
     return cam_ok && cam::mode()>0?cam::patch(address,copy,b):b;
 }
 Buffer uniform_snapshot_cached(uint64_t address,size_t copy){CPU_SCOPE(Snapshot);
+    if(!flat_snaps[1].overflow){Buffer b;if(flat_snaps[1].find(address,copy,b)){++perf.snapshot_hits;++snap_front_hits;return b;}return uniform_snapshot_slow(address,copy);}
     SnapFront &f=snap_front_for(1,address,copy);if(f.epoch==snapshot_epoch && f.address==address && f.bytes==copy){++perf.snapshot_hits;++snap_front_hits;return f.buffer;}
     Buffer b=uniform_snapshot_slow(address,copy);f.address=address;f.bytes=copy;f.epoch=snapshot_epoch;f.buffer=b;return b;
 }
 Buffer uniform_snapshot_slow(uint64_t address,size_t copy){
+    const bool fh=!flat_snaps[1].overflow;
     size_t n=uniform_range(copy);auto key=std::make_pair(address,uint64_t(copy));
-    auto it=uniform_snapshots.find(key);if(it!=uniform_snapshots.end()){++perf.snapshot_hits;++snap_map_hits;return it->second;}
-    {Buffer view;if(pending_view(address,n,properties.limits.minUniformBufferOffsetAlignment,view)){uniform_snapshots.emplace(key,view);snapshot_maxlen=std::max<uint64_t>(snapshot_maxlen,n);return view;}}
+    if(!fh){auto it=uniform_snapshots.find(key);if(it!=uniform_snapshots.end()){++perf.snapshot_hits;++snap_map_hits;return it->second;}}
+    auto store=[&](const Buffer &b,uint64_t ml){if(fh){flat_snaps[1].insert(address,copy,b);if(flat_snaps[1].overflow)uniform_snapshots.emplace(key,b);}else uniform_snapshots.emplace(key,b);snapshot_maxlen=std::max<uint64_t>(snapshot_maxlen,ml);};
+    {Buffer view;if(pending_view(address,n,properties.limits.minUniformBufferOffsetAlignment,view)){store(view,n);return view;}}
     ++perf.snapshot_misses;perf.snapshot_bytes+=copy;snap_site_bytes[5]+=copy;snap_site_req[5]+=copy;cpu_access(address,copy,2);
-    Buffer b=stream_buffer(n,reinterpret_cast<const void*>(address),copy,true);uniform_snapshots.emplace(key,b);snapshot_maxlen=std::max<uint64_t>(snapshot_maxlen,copy);return b;
+    Buffer b=stream_buffer(n,reinterpret_cast<const void*>(address),copy,true);store(b,copy);return b;
 }
 // Descriptor memo (iOS "same inputs -> reuse the parameter block"): within one guest submit, a draw whose shaders and
 // bound inputs (buffer ranges, texture/sampler handles, pools, driver generations, viewport) equal an earlier draw's
@@ -3076,8 +3150,17 @@ void descriptors(Descriptors &out,Commands &commands,bool compute){
                 if(same){
                 // 命中也走既有按 submit 节流的 CPU 内容复核，不强制重传。
                 // Hits retain get_image's bounded per-submit CPU checks, without forcing uploads.
-                for(auto &ti:m.images){Image &im=get_image(ti.first,true);prepare_read(im,commands.command);}
-                out.entry=m.entry;out.set=m.set;out.pipeline_layout=m.pipeline_layout;out.dynamic_offsets=offsets;++desc_memo_hits;if(m.persistent)++xmemo_hits;desc_ns[5]+=perf_clock()-tm0;return;}
+                // m.checked_gen == memo_check_gen 已保证 ti.second 存活有效，直接检查本提交已核标志，省去每图 img_front 散列查找。
+                // m.checked_gen == memo_check_gen already guarantees ti.second is live; check checked_submission directly to skip per-image img_front lookup.
+                if(!read_preflight && img_fast && !provenance_file){
+                    for(auto &ti:m.images){Image *im=ti.second;
+                        if(im->checked_submission==stats.submissions && (im->uploaded || im->gpu_written))im->slot_use=slot_serial;
+                        else im=&get_image_slow(ti.first,true);
+                        prepare_read(*im,commands.command);}
+                }else{
+                    for(auto &ti:m.images){Image &im=get_image(ti.first,true);prepare_read(im,commands.command);}
+                }
+                out.entry=m.entry;out.set=m.set;out.pipeline_layout=m.pipeline_layout;out.dynamic_offsets.assign(offsets.begin(),offsets.end());++desc_memo_hits;if(m.persistent)++xmemo_hits;desc_ns[5]+=perf_clock()-tm0;return;}
                 ++desc_memo_why[3];
                 if(m.persistent){auto pin=memo_pinned[slot_index].find(m.set);if(pin!=memo_pinned[slot_index].end() && --pin->second.refs==0){slots[slot_index].used_sets[pin->second.layout].push_back(m.set);memo_pinned[slot_index].erase(pin);}}
                 if(!m.persistent && desc_memo_local[slot_index])--desc_memo_local[slot_index];desc_memo.erase(hit);++memo_mod_gen;}}
