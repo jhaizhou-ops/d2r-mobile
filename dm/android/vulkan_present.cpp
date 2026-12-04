@@ -63,6 +63,80 @@ VkSemaphore acquired;std::vector<VkSemaphore> finished;VkFence fence;bool ready=
 // ALL_COMMANDS and its release retires with a later submission, which covers this blit in queue order.
 bool overlap=false;VkCommandPool overlap_pool;VkCommandBuffer overlap_command;VkSemaphore overlap_acquired;VkFence overlap_fence;
 bool in_flight[2];unsigned flight=0;
+// 期望上屏时刻（安卓 VK_GOOGLE_display_timing）：按真实硬件刷新周期与历史实际呈现时刻锁相（PLL），
+// 消除 120 Hz 屏跑 60 fps 时常见的 8.33/25.00 ms 交替微抖动；检测到连续错过目标 VSYNC 时向后顺移 1 次刷新（受限于 2*step+R）。
+// 标记 gfx-present-ts = 0 或 DM_PRESENT_TS=0 关闭。
+// Desired display time (Android VK_GOOGLE_display_timing): PLL-locks desiredPresentTime to the panel's hardware VSYNC grid
+// from vkGetPastPresentationTimingGOOGLE, eliminating 8.33/25.00 ms micro-judder at 60 fps on 120 Hz displays; adapts by +1
+// refresh on sustained VSYNC misses (bounded to 2*step+R). Marker gfx-present-ts = 0 or DM_PRESENT_TS=0 disables.
+#ifndef __OHOS__
+bool display_timing_ext=false,present_ts_enabled=true;
+PFN_vkGetRefreshCycleDurationGOOGLE pfn_get_refresh_cycle=nullptr;
+PFN_vkGetPastPresentationTimingGOOGLE pfn_get_past_timing=nullptr;
+int64_t dt_refresh_ns=0,dt_last_actual_ns=0,dt_tgt_ns=0,dt_last_shift_ns=0,dt_miss_win_start_ns=0;
+uint32_t dt_present_id=0,dt_poll_calls=0;
+int dt_miss_win=0;bool dt_shift_req=false;
+void dt_reset(){
+    dt_last_actual_ns=0;dt_tgt_ns=0;dt_last_shift_ns=0;dt_miss_win_start_ns=0;
+    dt_present_id=0;dt_poll_calls=0;dt_miss_win=0;dt_shift_req=false;
+}
+void dt_poll_past_timing(VkSwapchainKHR sc){
+    if(!display_timing_ext||!present_ts_enabled||!pfn_get_past_timing||!sc)return;
+    // Periodically refresh hardware cycle duration for dynamic refresh switches (e.g. 144 Hz launcher -> 120 Hz game on resume).
+    if(pfn_get_refresh_cycle&&(++dt_poll_calls%60)==0){
+        VkRefreshCycleDurationGOOGLE rcd{};
+        if(pfn_get_refresh_cycle(device,sc,&rcd)==VK_SUCCESS&&rcd.refreshDuration)dt_refresh_ns=int64_t(rcd.refreshDuration);
+    }
+    uint32_t count=0;
+    if(pfn_get_past_timing(device,sc,&count,nullptr)!=VK_SUCCESS||!count)return;
+    std::vector<VkPastPresentationTimingGOOGLE> buf(count);
+    if(pfn_get_past_timing(device,sc,&count,buf.data())!=VK_SUCCESS||!count)return;
+    int64_t R=dt_refresh_ns>0?dt_refresh_ns:8333333LL;
+    for(uint32_t i=0;i<count;i++){
+        const auto &t=buf[i];
+        if(!t.actualPresentTime)continue;
+        int64_t act=int64_t(t.actualPresentTime);
+        dt_last_actual_ns=act;
+        // desiredPresentTime sits at target_V - R/2, so hitting target_V yields act - desired ≈ R/2 while missing yields >= 1.5*R.
+        if(t.desiredPresentTime&&act>int64_t(t.desiredPresentTime)+R+1000000LL){
+            if(!dt_miss_win_start_ns||act-dt_miss_win_start_ns>1000000000LL){dt_miss_win_start_ns=act;dt_miss_win=1;}
+            else ++dt_miss_win;
+            if(dt_miss_win>=2&&(!dt_last_shift_ns||act-dt_last_shift_ns>500000000LL)){
+                dt_shift_req=true;dt_last_shift_ns=act;dt_miss_win=0;dt_miss_win_start_ns=act;
+            }
+        }
+    }
+}
+uint64_t dt_compute_desired(){
+    if(!display_timing_ext||!present_ts_enabled)return 0;
+    double per=dm_present_period();
+    if(!(per>0))return 0;
+    timespec ts;clock_gettime(CLOCK_MONOTONIC,&ts);
+    int64_t now=int64_t(ts.tv_sec)*1000000000LL+ts.tv_nsec;
+    int64_t p=int64_t(per*1e9);
+    int64_t R=dt_refresh_ns>0?dt_refresh_ns:8333333LL;
+    double ratio=double(p)/double(R);
+    int64_t k=std::max<int64_t>(1,llround(ratio));
+    int64_t step=(std::fabs(ratio-double(k))<=0.08)?(k*R):p;
+    auto snap=[&](int64_t t)->int64_t{
+        if(dt_last_actual_ns<=0)return t;
+        int64_t m=llround(double(t-dt_last_actual_ns)/double(R));
+        return dt_last_actual_ns+m*R;
+    };
+    int64_t max_lead=2*step+R;
+    int64_t next_v=dt_tgt_ns?snap(dt_tgt_ns+step):snap(now+step);
+    if(dt_tgt_ns&&now>dt_tgt_ns+step+2000000)dm_present_late.fetch_add(1,std::memory_order_relaxed);
+    if(dt_shift_req){dt_shift_req=false;if(next_v+R<=now+max_lead)next_v+=R;}
+    if(next_v<now+R/4){
+        if(dt_last_actual_ns>0){int64_t m=int64_t(std::ceil(double(now+R/4-dt_last_actual_ns)/double(R)));next_v=dt_last_actual_ns+m*R;}
+        else next_v=now+R/2;
+    }
+    if(next_v>now+max_lead)next_v=snap(now+max_lead);
+    dt_tgt_ns=next_v;
+    int64_t desired=next_v-R/2;
+    return desired>0?uint64_t(desired):0;
+}
+#endif
 // Diagnostic (marker gfx-present-timing; overlap mode): GPU time of each present's clear and blit, from two timestamps per
 // in-flight frame, read once that frame's fence has signalled; averaged over 300 presents.
 bool present_timing=false;VkQueryPool present_queries=VK_NULL_HANDLE;bool present_stamped[2];double present_tick_ns=1,present_gpu_ns=0;unsigned present_timed=0;
@@ -101,7 +175,11 @@ void destroy_present_semaphores(){for(auto s:finished)if(s)vkDestroySemaphore(de
 // 调用者先等队列空闲；基础WSI销毁仍沿用WaitIdle惯例，不声称提供呈现栅栏保证。
 // Call only after queue idle. Base WSI teardown follows the WaitIdle convention,
 // which is not the explicit presentation-fence guarantee of swapchain_maintenance1.
-void destroy_swap(){destroy_present_semaphores();if(swapchain)vkDestroySwapchainKHR(device,swapchain,nullptr);swapchain=VK_NULL_HANDLE;images.clear();if(surface)vkDestroySurfaceKHR(instance,surface,nullptr);surface=VK_NULL_HANDLE;if(active)ANativeWindow_release(active);active=nullptr;}
+void destroy_swap(){
+#ifndef __OHOS__
+    dt_reset();
+#endif
+    destroy_present_semaphores();if(swapchain)vkDestroySwapchainKHR(device,swapchain,nullptr);swapchain=VK_NULL_HANDLE;images.clear();if(surface)vkDestroySurfaceKHR(instance,surface,nullptr);surface=VK_NULL_HANDLE;if(active)ANativeWindow_release(active);active=nullptr;}
 void cleanup_initialization(){
     if(queue)vkQueueWaitIdle(queue);
     if(device){if(fence)vkDestroyFence(device,fence,nullptr);if(acquired)vkDestroySemaphore(device,acquired,nullptr);if(command_pool)vkDestroyCommandPool(device,command_pool,nullptr);}
@@ -155,7 +233,7 @@ int create_swap(){
 #ifdef __OHOS__
     {unsigned want=4;if(const char *e=getenv("DM_SWAP_IMAGES"))want=unsigned(std::max(2,atoi(e)));ci.minImageCount=std::max(want,cap.minImageCount);}   // 马良最佳实践：重负载 3–4 张；按期望上屏时刻排帧时合成器手里多压一张，取 4 张免得翻译线程等交换链、反压到游戏帧节奏 | Maleoon best practice: 3–4 under heavy load; with desired display times the compositor holds one more buffer, so take 4 to keep the translation thread from waiting on the swapchain and back-pressuring the game cadence
 #else
-    ci.minImageCount=std::max(2u,cap.minImageCount);
+    ci.minImageCount=std::max((display_timing_ext&&present_ts_enabled)?4u:2u,cap.minImageCount);
 #endif
     if(cap.maxImageCount)ci.minImageCount=std::min(ci.minImageCount,cap.maxImageCount);ci.imageFormat=sf.format;ci.imageColorSpace=sf.colorSpace;ci.imageExtent=extent;ci.imageArrayLayers=1;ci.imageUsage=VK_IMAGE_USAGE_TRANSFER_DST_BIT;ci.imageSharingMode=VK_SHARING_MODE_EXCLUSIVE;ci.preTransform=VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;ci.compositeAlpha=VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     if(!(cap.supportedCompositeAlpha&ci.compositeAlpha))for(uint32_t b=1;b<=8;b<<=1)if(cap.supportedCompositeAlpha&b){ci.compositeAlpha=VkCompositeAlphaFlagBitsKHR(b);break;}
@@ -166,6 +244,10 @@ int create_swap(){
     created_transform=cap.currentTransform;created_surface_extent=cap.currentExtent;
     vlog("Swapchain: window=%dx%d extent=%ux%u currentTransform=%u supported=%u selected=%u",ANativeWindow_getWidth(active),ANativeWindow_getHeight(active),extent.width,extent.height,unsigned(cap.currentTransform),unsigned(cap.supportedTransforms),unsigned(ci.preTransform));
     r=vkGetSwapchainImagesKHR(device,swapchain,&n,nullptr);if(r)return r;images.resize(n);r=vkGetSwapchainImagesKHR(device,swapchain,&n,images.data());if(r)return r;images.resize(n);
+#ifndef __OHOS__
+    dt_reset();dt_refresh_ns=0;
+    if(display_timing_ext&&pfn_get_refresh_cycle){VkRefreshCycleDurationGOOGLE rcd{};if(pfn_get_refresh_cycle(device,swapchain,&rcd)==VK_SUCCESS)dt_refresh_ns=int64_t(rcd.refreshDuration);}
+#endif
     // 呈现完成信号量按交换链图像分配；重新获取该图像后才能再次发信号。
     // Index present-wait semaphores by acquired image, not by CPU frame/fence.
     finished.resize(n,VK_NULL_HANDLE);VkSemaphoreCreateInfo sc{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
@@ -301,8 +383,17 @@ int present(void*,void*,VkImage source,VkFormat source_format,uint32_t width,uin
     {static int on=-1;if(on<0){const char *e=getenv("DM_PRESENT_TS");on=!(e&&*e=='0');}static int64_t tgt;double per=dm_present_period();
      if(on&&per>0&&active){timespec ts;clock_gettime(CLOCK_MONOTONIC,&ts);int64_t now=int64_t(ts.tv_sec)*1000000000+ts.tv_nsec,p=int64_t(per*1e9),next=tgt?tgt+p:now;
       if(tgt&&now>tgt+p+2000000)dm_present_late.fetch_add(1,std::memory_order_relaxed);if(next<now)next=now;if(next>now+2*p)next=now+p;tgt=next;OH_NativeWindow_NativeWindowHandleOpt(active,SET_DESIRED_PRESENT_TIMESTAMP,next);}}
+#else
+    VkPresentTimeGOOGLE pt{};VkPresentTimesInfoGOOGLE pti{VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE};
+    if(display_timing_ext&&present_ts_enabled){
+        uint32_t pid=++dt_present_id?dt_present_id:++dt_present_id;
+        pt={pid,dt_compute_desired()};pti.swapchainCount=1;pti.pTimes=&pt;pi.pNext=&pti;
+    }
 #endif
     XTRACE_BEGIN("dm-queue-present");VkResult pr=vkQueuePresentKHR(queue,&pi);XTRACE_END();
+#ifndef __OHOS__
+    if(pr==VK_SUCCESS||pr==VK_SUBOPTIMAL_KHR)dt_poll_past_timing(swapchain);
+#endif
     // 呈现失败时先排空，拆除路径要求队列空闲。
     // Drain a failed present before teardown, which requires an idle queue.
     if(overlap){flight^=1;if(pr!=VK_SUCCESS && pr!=VK_SUBOPTIMAL_KHR && (r=vkQueueWaitIdle(queue)))return r;}
@@ -320,8 +411,15 @@ int present(void*,void*,VkImage source,VkFormat source_format,uint32_t width,uin
 extern "C" void dm_android_vk_set_window(ANativeWindow *window){if(window)ANativeWindow_acquire(window);{std::lock_guard<std::mutex> l(window_mutex);if(desired)ANativeWindow_release(desired);desired=window;++generation;}window_cv.notify_all();}
 extern "C" int dm_android_vk_has_window(){return has_window(nullptr);}
 extern "C" int dm_android_vk_initialize(const char *path,char *error,size_t bytes){
-    if(path){std::string dir=path;size_t cut=dir.find_last_of('/');if(FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-present-native").c_str(),"rb")){present_native=fgetc(m)!='0';fclose(m);}
-        if(FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-present-timing").c_str(),"rb")){present_timing=true;fclose(m);}}
+    if(path){std::string dir=path;size_t cut=dir.find_last_of('/');std::string base=cut==std::string::npos?dir:dir.substr(0,cut);
+        if(FILE *m=fopen((base+"/gfx-present-native").c_str(),"rb")){present_native=fgetc(m)!='0';fclose(m);}
+        if(FILE *m=fopen((base+"/gfx-present-timing").c_str(),"rb")){present_timing=true;fclose(m);}
+#ifndef __OHOS__
+        present_ts_enabled=true;
+        if(FILE *m=fopen((base+"/gfx-present-ts").c_str(),"rb")){present_ts_enabled=fgetc(m)!='0';fclose(m);}
+        else if(const char *e=getenv("DM_PRESENT_TS")){present_ts_enabled=*e!='0';}
+#endif
+    }
     std::lock_guard<std::mutex> render_lock(render_mutex);
     auto fail=[&](const char *what,VkResult r)->int{if(error&&bytes)snprintf(error,bytes,"%s: VkResult %d",what,int(r));if(!ready)cleanup_initialization();return int(r?r:VK_ERROR_INITIALIZATION_FAILED);};
     if(ready||!path||!*path)return fail("Initialization requires an external shader directory and an uninitialized renderer",VK_ERROR_INITIALIZATION_FAILED);
@@ -339,16 +437,36 @@ extern "C" int dm_android_vk_initialize(const char *path,char *error,size_t byte
     vkGetPhysicalDeviceQueueFamilyProperties(physical,&n,nullptr);std::vector<VkQueueFamilyProperties> q(n);vkGetPhysicalDeviceQueueFamilyProperties(physical,&n,q.data());bool found=false;
     for(uint32_t i=0;i<n;i++){VkBool32 p=0;vkGetPhysicalDeviceSurfaceSupportKHR(physical,i,surface,&p);if(p&&(q[i].queueFlags&(VK_QUEUE_GRAPHICS_BIT|VK_QUEUE_COMPUTE_BIT))==(VK_QUEUE_GRAPHICS_BIT|VK_QUEUE_COMPUTE_BIT)){family=i;found=true;break;}}if(!found)return fail("No graphics/compute/present family",VK_ERROR_FEATURE_NOT_PRESENT);
     VkPhysicalDeviceShaderDrawParametersFeatures draw{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES};VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};features.pNext=&draw;vkGetPhysicalDeviceFeatures2(physical,&features);
-    vkEnumerateDeviceExtensionProperties(physical,nullptr,&n,nullptr);std::vector<VkExtensionProperties> available(n);vkEnumerateDeviceExtensionProperties(physical,nullptr,&n,available.data());bool mirror=false;for(auto e:available)if(std::string(e.extensionName)==VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME)mirror=true;
+    vkEnumerateDeviceExtensionProperties(physical,nullptr,&n,nullptr);std::vector<VkExtensionProperties> available(n);vkEnumerateDeviceExtensionProperties(physical,nullptr,&n,available.data());bool mirror=false;
+#ifndef __OHOS__
+    display_timing_ext=false;
+#endif
+    for(auto &e:available){if(std::string(e.extensionName)==VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME)mirror=true;
+#ifndef __OHOS__
+        if(std::string(e.extensionName)==VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME)display_timing_ext=true;
+#endif
+    }
     {std::string all;for(auto &e:available){all+=e.extensionName;all+=' ';}   // 诊断：设备扩展全表（每次启动一行）| Diagnostics: the full device extension list (one line per launch)
      for(size_t at=0;at<all.size();at+=900)vlog("Device extensions [%zu]: %s",at/900,all.substr(at,900).c_str());
      VkPhysicalDeviceExternalMemoryHostPropertiesEXT host{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};VkPhysicalDeviceProperties2 pr{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};pr.pNext=&host;vkGetPhysicalDeviceProperties2(physical,&pr);
      vlog("Device %s api=%u.%u.%u driver=%#x minImportedHostPointerAlignment=%llu",pr.properties.deviceName,VK_VERSION_MAJOR(pr.properties.apiVersion),VK_VERSION_MINOR(pr.properties.apiVersion),VK_VERSION_PATCH(pr.properties.apiVersion),pr.properties.driverVersion,(unsigned long long)host.minImportedHostPointerAlignment);}
     std::vector<const char*> dext={VK_KHR_SWAPCHAIN_EXTENSION_NAME};if(mirror)dext.push_back(VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME);
+#ifndef __OHOS__
+    if(display_timing_ext&&present_ts_enabled)dext.push_back(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
+#endif
     // Diagnostic (marker gfx-pipe-stats): the driver's per-pipeline statistics (VK_KHR_pipeline_executable_properties).
     VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR pef{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR};
     if(FILE *ps=[&]{std::string dir=path;size_t cut=dir.find_last_of('/');return fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-pipe-stats").c_str(),"rb");}()){fclose(ps);dext.push_back(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);pef.pipelineExecutableInfo=VK_TRUE;pef.pNext=draw.pNext;draw.pNext=&pef;}
     float priority=1;VkDeviceQueueCreateInfo qc{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};qc.queueFamilyIndex=family;qc.queueCount=1;qc.pQueuePriorities=&priority;VkDeviceCreateInfo dc{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};dc.pNext=&draw;dc.pEnabledFeatures=&features.features;dc.queueCreateInfoCount=1;dc.pQueueCreateInfos=&qc;dc.enabledExtensionCount=uint32_t(dext.size());dc.ppEnabledExtensionNames=dext.data();if((r=vkCreateDevice(physical,&dc,nullptr,&device)))return fail("vkCreateDevice",r);vkGetDeviceQueue(device,family,0,&queue);
+#ifndef __OHOS__
+    pfn_get_refresh_cycle=nullptr;pfn_get_past_timing=nullptr;
+    if(display_timing_ext&&present_ts_enabled){
+        pfn_get_refresh_cycle=reinterpret_cast<PFN_vkGetRefreshCycleDurationGOOGLE>(vkGetDeviceProcAddr(device,"vkGetRefreshCycleDurationGOOGLE"));
+        pfn_get_past_timing=reinterpret_cast<PFN_vkGetPastPresentationTimingGOOGLE>(vkGetDeviceProcAddr(device,"vkGetPastPresentationTimingGOOGLE"));
+        if(!pfn_get_refresh_cycle||!pfn_get_past_timing)display_timing_ext=false;
+    }
+    vlog("Display timing: ext=%d enabled=%d (marker gfx-present-ts / DM_PRESENT_TS)",int(display_timing_ext),int(present_ts_enabled));
+#endif
     for(;;){
         wait_window();
         if(!surface||window_changed()){
