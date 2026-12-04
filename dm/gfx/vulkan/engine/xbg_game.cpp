@@ -537,8 +537,9 @@ std::unordered_set<uint64_t> storage_pages;uint64_t storage_snap_count=0;
 namespace wtrack{extern uint64_t copied_bytes,dirty_pages,mismatches,fallbacks;}
 extern std::atomic<uint64_t> memo_epoch;extern uint64_t key_diff[14];extern uint64_t memo_bump[5];extern uint64_t xmemo_hits,xmemo_drops;struct PinRef{VkDescriptorSetLayout layout;uint32_t refs;};extern std::unordered_map<VkDescriptorSet,PinRef> memo_pinned[2];
 extern uint64_t memo_front_hits;extern uint64_t desc_memo_hits,desc_memo_misses,desc_memo_why[6],desc_ns[6],noload_passes,img_cache_hits,img_cache_misses,noload_why[8],binds_skipped,set_binds,set_bind_offsets,set_binds_offsets_only,offset_changes[10],offset_changed_at[32];
+struct Shader;
 namespace warm{extern uint64_t hits,creates,create_ns,create_max_ns;extern std::atomic<uint64_t> built,failed,stale,build_ns,async_built,async_skips,compiled;extern bool async_on;void flush();void register_module(VkShaderModule m,const std::string &key);
-    extern bool keep_rewritten;bool take_rewritten(const std::string &key,std::vector<uint32_t> &out);void record_compute(const std::string &key);}
+    extern bool keep_rewritten;extern bool prep_enabled;bool take_rewritten(const std::string &key,std::vector<uint32_t> &out);bool take_prepared(const std::string &key,Shader &out,uint32_t &trimmed_out,bool &inlined_out,size_t &words_out);void record_compute(const std::string &key);}
 // 长帧日志的读数（nvn_vk.c 把它们接到 hle_nvn.c 的 mtl_create_* / mtl_pkg_stats / mtl_upload_* / mtl_gpu_ms）：自启动起的累计，图形线程写、
 // 游戏线程读。只算帧里同步做的：管线现建（预热和后台建的不算）、着色器载入（读文件、SPIR-V 改写、建模块）、贴图整份上传（含解交错与 BC 解码）。
 // Readings for the long-frame log (nvn_vk.c wires them to hle_nvn.c's mtl_create_* / mtl_pkg_stats / mtl_upload_* / mtl_gpu_ms): totals since
@@ -2049,8 +2050,8 @@ struct Shader {std::string key;uint32_t stage;VkShaderModule module{};std::vecto
     std::set<uint32_t> storage_writes; // Vulkan bindings of storage buffers the SPIR-V may write
     bool discards=true; // fragment shader may kill/demote (conservative default)
     XbgRasterFacts raster; // position input (vertex), declared outputs and SampleMask (fragment): first_draw_covers
-    Buffer c1_buffer{};bool c1_ready=false;
-    ~Shader(){if(module)vkDestroyShaderModule(cfg.device,module,nullptr);}};
+    Buffer c1_buffer{};bool c1_ready=false;bool owns_module=true;
+    ~Shader(){if(module && owns_module)vkDestroyShaderModule(cfg.device,module,nullptr);}};
 // Storage buffers written by a shader. Pointers rooted at a storage-buffer
 // variable that reach OpStore/OpCopyMemory/atomics, function calls, phis or
 // selects mark that binding written; anything unprovable marks all written.
@@ -2284,6 +2285,18 @@ bool spv_override(const std::string &key,std::vector<uint32_t> &words){
 Shader *load_shader(const void *control){
     std::string key=control_key(control);auto found=shaders.find(key);if(found!=shaders.end())return found->second.get();
     const uint64_t load_t0=timing_clock();
+    if(shader_reuse==1 && warm::prep_enabled && !ab_off("shreuse")){
+        auto p=std::make_unique<Shader>();p->key=key;
+        uint32_t trimmed=0;bool inlined=false;size_t nwords=0;
+        if(warm::take_prepared(key,*p,trimmed,inlined,nwords)){
+            uniform_trimmed+=trimmed;++shaders_reused;
+            warm::register_module(p->module,key);
+            Shader *out=p.get();uint32_t st=p->stage;shaders.emplace(key,std::move(p));
+            ++stats.shader_loads;++hud::shaders;const uint64_t load_t4=timing_clock();hud::shader_ns+=load_t4-load_t0;
+            xbg_logf("NVN shader %s stage=%u loaded words=%zu ms read=0.00 rewrite=0.00 analyse=0.00 module=0.00 reused=2 inlined=%d",key.c_str(),st,nwords,int(inlined));
+            return out;
+        }
+    }
     std::string path=std::string(cfg.shader_directory)+"/"+key+".xgs";FILE *f=fopen(path.c_str(),"rb");if(!f)xbg_fatalf("Missing genuine shader bundle %s",path.c_str());
     fseek(f,0,SEEK_END);long length=ftell(f);rewind(f);need(length>=32 && length<=16*1024*1024,"Invalid shader bundle length");std::vector<uint8_t> bytes(length);need(fread(bytes.data(),1,bytes.size(),f)==bytes.size(),"Shader bundle read failed");fclose(f);
     xbg_shader_header h;memcpy(&h,bytes.data(),sizeof(h));need(h.magic==0x31534758 && h.version==1 && h.stage<6 && h.binding_count<=256 && h.input_count<=16 && h.c1_bytes<=65536 && h.spirv_bytes%4==0,"Invalid shader bundle header");
@@ -2446,7 +2459,29 @@ void flush(){if(pending.empty())return;FILE *f=fopen(list_path().c_str(),"ab");i
 // gfx-shader-reuse：预热改写好的 SPIR-V，按着色器键留到 load_shader 取走（取走即删）；没用到的随 shutdown 释放。
 // gfx-shader-reuse: SPIR-V the warm-up rewrote, kept by shader key until load_shader takes it (taking removes it); unused entries
 // are freed at shutdown.
-bool keep_rewritten=false;std::unordered_map<std::string,std::vector<uint32_t>> rewritten;
+bool keep_rewritten=false;bool prep_enabled=true;std::unordered_map<std::string,std::vector<uint32_t>> rewritten;
+struct PreparedShader{
+    uint32_t stage=0,trimmed=0;size_t words=0;bool inlined=false,discards=true;
+    VkShaderModule module{};
+    std::vector<xbg_shader_binding> bindings;
+    std::vector<uint32_t> inputs,input_classes;
+    std::vector<uint8_t> c1;
+    std::set<uint32_t> storage_writes;
+    XbgRasterFacts raster{};
+};
+std::unordered_map<std::string,PreparedShader> prepared;
+bool take_prepared(const std::string &key,Shader &out,uint32_t &trimmed_out,bool &inlined_out,size_t &words_out){
+    std::lock_guard<std::mutex> l(mu);
+    auto it=prepared.find(key);if(it==prepared.end())return false;
+    PreparedShader &ps=it->second;
+    out.stage=ps.stage;out.module=ps.module;out.owns_module=false;
+    out.bindings=std::move(ps.bindings);out.inputs=std::move(ps.inputs);out.input_classes=std::move(ps.input_classes);
+    out.c1=std::move(ps.c1);out.storage_writes=std::move(ps.storage_writes);
+    out.discards=ps.discards;out.raster=ps.raster;
+    trimmed_out=ps.trimmed;inlined_out=ps.inlined;words_out=ps.words;
+    prepared.erase(it);rewritten.erase(key);
+    return true;
+}
 // 每个包的绑定表（load_module 读包时记下），用来核对记录里的管线布局还是不是这份包的（见 layout_current）
 // Each bundle's binding table, kept when load_module reads the bundle, to check that a record's pipeline layout still belongs to it (see layout_current)
 std::unordered_map<std::string,std::vector<xbg_shader_binding>> bundle_bindings;
@@ -2458,10 +2493,29 @@ VkShaderModule load_module(const std::string &key){
     xbg_shader_header h;memcpy(&h,b.data(),sizeof(h));if(h.magic!=0x31534758 || h.version!=1 || h.spirv_bytes%4)return VK_NULL_HANDLE;
     size_t off=sizeof(h)+size_t(h.binding_count)*sizeof(xbg_shader_binding)+size_t(h.input_count)*4+h.c1_bytes;if(off+h.spirv_bytes!=b.size())return VK_NULL_HANDLE;
     if(h.binding_count<=256 && sizeof(h)+size_t(h.binding_count)*sizeof(xbg_shader_binding)<=off){std::vector<xbg_shader_binding> bs(h.binding_count);if(h.binding_count)memcpy(bs.data(),b.data()+sizeof(h),bs.size()*sizeof(xbg_shader_binding));std::lock_guard<std::mutex> l(mu);bundle_bindings[key]=std::move(bs);}
-    std::vector<uint32_t> w(h.spirv_bytes/4);memcpy(w.data(),b.data()+off,h.spirv_bytes);spv_override(key,w);front_rewrites(w,h.stage,key,"warm");warp_rewrite(w,h.stage,key.c_str(),"warm");tidy_rewrite(w);guard_rewrite(w,h.stage,key.c_str(),"warm");
+    std::vector<uint32_t> w(h.spirv_bytes/4);memcpy(w.data(),b.data()+off,h.spirv_bytes);spv_override(key,w);bool inlined=front_rewrites(w,h.stage,key,"warm");warp_rewrite(w,h.stage,key.c_str(),"warm");tidy_rewrite(w);guard_rewrite(w,h.stage,key.c_str(),"warm");
     if(keep_rewritten){std::lock_guard<std::mutex> l(mu);rewritten.emplace(key,w);}
     VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};ci.codeSize=w.size()*4;ci.pCode=w.data();VkShaderModule m;if(vkCreateShaderModule(cfg.device,&ci,nullptr,&m)!=VK_SUCCESS)return VK_NULL_HANDLE;
-    std::lock_guard<std::mutex> l(mu);auto ins=modules.emplace(key,m);if(!ins.second){vkDestroyShaderModule(cfg.device,m,nullptr);return ins.first->second;}return m;
+    // 在预热线程顺带完成 SPIR-V 分析并缓存结果，渲染线程首次 load_shader 直接 O(1) 接管并复用已有 VkShaderModule。
+    // Run SPIR-V analyses on warm worker threads so load_shader() takes the result + VkShaderModule in O(1).
+    PreparedShader ps;bool have_ps=false;
+    if(keep_rewritten && prep_enabled && h.stage<6 && h.binding_count<=256 && h.input_count<=16 && h.c1_bytes<=65536){
+        validate_capabilities(w,h.stage);
+        ps.stage=h.stage;ps.words=w.size();ps.inlined=inlined;ps.module=m;
+        size_t o=sizeof(h);
+        ps.bindings.resize(h.binding_count);if(h.binding_count)memcpy(ps.bindings.data(),b.data()+o,h.binding_count*sizeof(xbg_shader_binding));o+=size_t(h.binding_count)*sizeof(xbg_shader_binding);
+        ps.inputs.resize(h.input_count);if(h.input_count)memcpy(ps.inputs.data(),b.data()+o,h.input_count*4);o+=size_t(h.input_count)*4;
+        ps.c1.resize(h.c1_bytes);if(h.c1_bytes)memcpy(ps.c1.data(),b.data()+o,h.c1_bytes);
+        {auto extent=spirv_uniform_extent(w);uint32_t trimmed=0;for(auto &bd:ps.bindings)if(bd.type==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && bd.source==XBG_SOURCE_UNIFORM){auto e=extent.find(bd.binding);uint32_t declared=bd.bytes?bd.bytes:65536;if(e!=extent.end() && e->second<declared){bd.bytes=e->second;++trimmed;}}ps.trimmed=trimmed;}
+        {bool kill=false;for(size_t i=5;i<w.size();){uint32_t nw=w[i]>>16,op=w[i]&0xffff;if(op==252||op==4416||op==5380){kill=true;break;}if(!nw)break;i+=nw;}ps.discards=kill;}
+        ps.raster=xbg_spirv_raster_facts(w.data(),w.size(),h.stage);
+        {bool unknown=false;ps.storage_writes=spirv_storage_writes(w,unknown);if(unknown){for(auto &bd:ps.bindings)if(bd.type==VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)ps.storage_writes.insert(bd.binding);}}
+        if(h.stage==0){ps.input_classes.resize(ps.inputs.size());have_ps=(xbg_vertex_input_classes(w.data(),w.size(),ps.inputs.data(),ps.inputs.size(),ps.input_classes.data())==0);}
+        else have_ps=true;
+    }
+    std::lock_guard<std::mutex> l(mu);auto ins=modules.emplace(key,m);if(!ins.second){vkDestroyShaderModule(cfg.device,m,nullptr);return ins.first->second;}
+    if(have_ps)prepared.emplace(key,std::move(ps));
+    return m;
 }
 struct Reader{const uint32_t *w;size_t n,i=0;bool bad=false;uint32_t u(){if(i>=n){bad=true;return 0;}return w[i++];}uint64_t q(){uint64_t lo=u();return lo|(uint64_t(u())<<32);}float f(){uint32_t b=u();float x;memcpy(&x,&b,4);return x;}};
 VkPipelineLayout make_layout(const uint32_t *w,uint32_t n){
@@ -2596,7 +2650,7 @@ void start(){
 }
 void shutdown(){{std::lock_guard<std::mutex> l(mu);stop=true;}async_cv.notify_all();for(auto &t:threads)if(t.joinable())t.join();threads.clear();if(async_thread.joinable())async_thread.join();std::lock_guard<std::mutex> l(mu);async_q.clear();async_pending.clear();async_failed.clear();
     for(auto &p:ready)vkDestroyPipeline(cfg.device,p.second,nullptr);ready.clear();for(auto &p:layouts)vkDestroyPipelineLayout(cfg.device,p.second,nullptr);layouts.clear();for(auto s:set_layouts)vkDestroyDescriptorSetLayout(cfg.device,s,nullptr);set_layouts.clear();
-    for(auto &p:passes)vkDestroyRenderPass(cfg.device,p.second,nullptr);passes.clear();for(auto &m:modules)vkDestroyShaderModule(cfg.device,m.second,nullptr);modules.clear();ids.clear();id_keys.clear();recs.clear();known.clear();rewritten.clear();bundle_bindings.clear();remapped_records=0;compute_keys.clear();compute_known.clear();}
+    for(auto &p:passes)vkDestroyRenderPass(cfg.device,p.second,nullptr);passes.clear();for(auto &m:modules)vkDestroyShaderModule(cfg.device,m.second,nullptr);modules.clear();ids.clear();id_keys.clear();recs.clear();known.clear();rewritten.clear();prepared.clear();bundle_bindings.clear();remapped_records=0;compute_keys.clear();compute_known.clear();}
 bool take(const std::string &bytes,VkPipeline &out){std::lock_guard<std::mutex> l(mu);auto it=ready.find(bytes);if(it==ready.end())return false;out=it->second;ready.erase(it);return true;}
 }
 // Diagnostic (marker gfx-pipe-stats, with the warm-up off): the driver's statistics of each pipeline as it is created, and
@@ -4474,7 +4528,7 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
      {FILE *q=fopen((base+"/gfx-shader-reuse").c_str(),"rb");shader_reuse=0;if(q){int c=fgetc(q);shader_reuse=c=='0'?0:c=='2'?2:1;fclose(q);}else if(const char *e=getenv("DM_GFX_SHADER_REUSE"))shader_reuse=atoi(e);
       warm::keep_rewritten=shader_reuse!=0;xbg_logf("NVN shader loads take the warm-up's rewritten SPIR-V=%d (marker gfx-shader-reuse; 2 also rewrites and compares)",shader_reuse);}}
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');choose_depth_storage(cut==std::string::npos?dir:dir.substr(0,cut));}
-    {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');std::string base=cut==std::string::npos?dir:dir.substr(0,cut);FILE *m=fopen((base+"/gfx-no-imgpool").c_str(),"rb");imgpool::enabled=!m;if(m)fclose(m);xbg_logf("NVN image memory pool=%d (marker gfx-no-imgpool)",int(imgpool::enabled));}pipeguard::load();xbg_module_id_hook=warm::module_id;{std::string lp=warm::list_path();FILE *nw=fopen((lp.substr(0,lp.find_last_of('/'))+"/gfx-no-warm").c_str(),"rb");warm::enabled=!nw;if(nw)fclose(nw);}warm::start();
+    {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');std::string base=cut==std::string::npos?dir:dir.substr(0,cut);FILE *m=fopen((base+"/gfx-no-imgpool").c_str(),"rb");imgpool::enabled=!m;if(m)fclose(m);xbg_logf("NVN image memory pool=%d (marker gfx-no-imgpool)",int(imgpool::enabled));}{std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');std::string base=cut==std::string::npos?dir:dir.substr(0,cut);FILE *m=fopen((base+"/gfx-no-shprep").c_str(),"rb");warm::prep_enabled=!m;if(m)fclose(m);}pipeguard::load();xbg_module_id_hook=warm::module_id;{std::string lp=warm::list_path();FILE *nw=fopen((lp.substr(0,lp.find_last_of('/'))+"/gfx-no-warm").c_str(),"rb");warm::enabled=!nw;if(nw)fclose(nw);}warm::start();
     wtrack::enabled=false;state=State{};state.color.logic_op=3;state.color.alpha_func=8;for(unsigned i=0;i<8;i++)state.blend[i]={i,2,1,2,1,1,1};stats.reset();timing=XbgCpuTiming(timing_clock);pipeline_counts={};pipeline_before={};pipeline_tick=0;timing_active=false;timing_first=timing_last=0;live_profile_used=false;descriptor_detail=false;descriptor_timing=XbgDescriptorTiming{};descriptor_root=nullptr;draw_detail=false;draw_timing=XbgDrawTiming{};draw_root=nullptr;completed=0;last_attachment_trace=UINT64_MAX;sampler_mirror_clamp_enabled=VK_FALSE;failed=false;error_text[0]=0;initialized=true;
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-sync-submit").c_str(),"rb");bool sync_submit=false;if(m){sync_submit=fgetc(m)=='1';fclose(m);}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-async-pool-reset").c_str(),"rb");poolreset::enabled=false;if(w){poolreset::enabled=fgetc(w)!='0';fclose(w);}else if(const char *e=getenv("DM_GFX_ASYNC_POOL_RESET"))poolreset::enabled=atoi(e)!=0;poolreset::start();xbg_logf("NVN async command pool reset=%d (marker gfx-async-pool-reset)",int(poolreset::enabled));}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-bindcache").c_str(),"rb");if(w){bind_cache_enabled=false;fclose(w);}}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-imgcache").c_str(),"rb");if(w){img_cache_enabled=false;fclose(w);}}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-pass-profile").c_str(),"rb");if(w){pass_prof_enabled=true;unsigned long long from=0,period=0,count=0;if(fscanf(w,"%llu %llu %llu",&from,&period,&count)>=2){pass_prof_next=from;pass_prof_period=period?period:1;if(count)pass_prof_until=from+count;}fclose(w);}}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-descmemo").c_str(),"rb");if(w){desc_memo_enabled=false;fclose(w);}xbg_logf("NVN descmemo enabled=%d",int(desc_memo_enabled));}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-dynpartial").c_str(),"rb");if(w){dyn_partial_enabled=false;fclose(w);}}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-xmemo").c_str(),"rb");if(w){xmemo_enabled=false;fclose(w);}xbg_logf("NVN cross-frame memo enabled=%d",int(xmemo_enabled));}{auto marker=[&](const char *name){FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+name).c_str(),"rb");int c=-1;if(w){c=fgetc(w);fclose(w);}return c;};persistent_fb_enabled=marker("/gfx-no-persistent-fb")<0;slot_pools_enabled=marker("/gfx-no-slot-pools")<0;readback_cached=marker("/gfx-readback-cached")=='1' || (marker("/gfx-readback-cached")<0 && getenv("DM_GFX_READBACK_CACHED") && *getenv("DM_GFX_READBACK_CACHED")=='1');texel_memo_enabled=marker("/gfx-no-texel-memo")<0;no_occlusion_queries=marker("/gfx-no-occlusion")=='1';samples_report_seen=false;open_occlusion=OpenOcclusion{};occlusion_queries_started=0;occlusion_batch_enabled=marker("/gfx-query-per-draw")!='1' && marker("/gfx-no-query-batch")<0;heavy_timestamps=marker("/gfx-heavy-timestamps")=='1';xbg_logf("NVN persistent framebuffers=%d slot command pools=%d cached readback=%d texel memo=%d (markers gfx-no-persistent-fb, gfx-no-slot-pools, gfx-readback-cached, gfx-no-texel-memo)",int(persistent_fb_enabled),int(slot_pools_enabled),int(readback_cached),int(texel_memo_enabled));}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-wtrack").c_str(),"rb");wtrack::marker=-1;if(w){wtrack::marker=fgetc(w)=='1'?1:0;fclose(w);}wtrack::enabled=wtrack::marker==1;}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-wtrack").c_str(),"rb");if(w){wtrack::enabled=false;wtrack::marker=0;fclose(w);}xbg_logf("NVN wtrack enabled=%d (markers gfx-no-wtrack, gfx-wtrack=0)",int(wtrack::enabled));}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-mutable-images").c_str(),"rb");no_mutable_images=true;if(w){no_mutable_images=fgetc(w)!='1';fclose(w);}xbg_logf("NVN mutable-format images=%d (marker gfx-mutable-images)",int(!no_mutable_images));}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-mutable-test").c_str(),"rb");mutable_test=0;if(w){if(fscanf(w,"%u",&mutable_test)!=1)mutable_test=0;fclose(w);}if(mutable_test)xbg_logf("NVN mutable upgrade test every %u images (marker gfx-mutable-test)",mutable_test);}
      /* Android: no guest memory remapping probe. */
