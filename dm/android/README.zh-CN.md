@@ -54,6 +54,8 @@ APK 必须具有指定应用 ID 和兼容的签名。安装脚本拒绝覆盖已
 
 当前配置使用 JDK 17 或更新版本、Gradle 9.8.1、Android SDK 36、NDK 29.0.14206865、CMake 3.31.6 和 Python 3。ARM64 设备要求 Android 12/API 31 或更新系统及具备所需设备能力的 Vulkan 1.1。这些是构建和清单要求，不代表符合条件的机型都已验证。首台目标是 vivo X200 Ultra（Android 16/API 36、Adreno 830）。
 
+要隔离构建调试壳 APK，可运行 `python3 dm/android/tools/shell_apk.py <RomFS 目录> <工作目录>`：它把当前 Git 工作树文件复制到工作目录下的新目录，在那里生成壳用数据表并用 Gradle 构建。需要 Python 3.10 或更新版本及上述安卓构建工具；设置 `JAVA_HOME`、`ANDROID_HOME` 并将 Gradle 加入 `PATH`（或用 `--gradle` 指定）。`--offline` 禁止 Gradle 下载依赖。构建文件和游戏派生数据留在新工作目录中。此工具仅用于构建，不安装或传输到设备；原生 Windows 和 Linux 尚未验证。
+
 按根目录准备说明提供自己的游戏文件。参考 `dm/host/Makefile` 的规则，在仓外生成 `dm_vault_tab.h`、`dm_hud_exp.h`、`dm_bright_levels.inc`。`ANDROID_HOME` 与 `ANDROID_SDK_ROOT` 必须指向同一个 SDK，`JAVA_HOME` 指向 JDK。在仓库根目录执行：
 
 ```sh

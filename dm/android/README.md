@@ -124,6 +124,16 @@ NDK 29.0.14206865, CMake 3.31.6, and Python 3. ARM64 devices must support Androi
 claim that all matching devices have been tested. The first target is vivo X200
 Ultra (Android 16/API 36, Adreno 830).
 
+For an isolated debug shell APK build, `python3 dm/android/tools/shell_apk.py
+<RomFS directory> <workspace>` copies the current Git working-tree files to a
+new directory in the workspace, generates the shell tables there, and builds
+with Gradle. It requires Python 3.10 or later and the Android build tools above;
+set `JAVA_HOME` and `ANDROID_HOME` and put Gradle on `PATH` (or use `--gradle`).
+Pass `--offline` to prevent Gradle dependency downloads. Build files and
+game-derived data remain in the new workspace directory. This is a build helper,
+not an installer; it does not transfer files to a device. Native Windows and
+Linux execution of this helper has not yet been verified.
+
 Vulkan compatibility is selected from actual format features, not the Android version. Startup logs `format_feature_flags2` and `depth16_as_d24`; D16 is widened only when D16 lacks linear filtering and X8_D24 has all required uses. A Vulkan 1.1 version number alone does not establish compatibility. vivo should log `1 / 0`; the Redmi K50 Ultra (Adreno 730, Vulkan 1.1) logs `0 / 1` and runs this path.
 
 Prepare your own game files according to the root setup documentation. Generate

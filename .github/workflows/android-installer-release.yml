@@ -1,0 +1,55 @@
+name: Publish Android installer
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    if: ${{ !github.event.release.prerelease && !github.event.release.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          fetch-depth: 1
+      - name: Package release-pinned installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: |
+          for attempt in $(seq 1 18); do
+            gh api "repos/$GH_REPO/releases/$RELEASE_ID" > "$RUNNER_TEMP/release.json"
+            if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); names=("D2RMobile-android.apk","D2RMobile-shell-build-input.zip"); sys.exit(not all(any(a["name"] == n and a.get("digest") for a in d["assets"]) for n in names))' "$RUNNER_TEMP/release.json"; then
+              break
+            fi
+            sleep 10
+          done
+          python3 dm/android/tools/package_installer.py --tag "$RELEASE_TAG" --release-id "$RELEASE_ID" --release-metadata "$RUNNER_TEMP/release.json" D2RMobile-android-installer.zip
+      - name: Upload without replacing existing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: |
+          existing="$(gh api "repos/$GH_REPO/releases/$RELEASE_ID" --jq '[.assets[] | select(.name == "D2RMobile-android-installer.zip")] | length')"
+          if [ "$existing" -eq 0 ]; then
+            gh release upload "$RELEASE_TAG" D2RMobile-android-installer.zip
+          elif [ "$existing" -eq 1 ]; then
+            digest="$(gh api "repos/$GH_REPO/releases/$RELEASE_ID" --jq '.assets[] | select(.name == "D2RMobile-android-installer.zip") | .digest')"
+            expected="sha256:$(sha256sum D2RMobile-android-installer.zip | cut -d ' ' -f 1)"
+            if [ "$digest" != "$expected" ]; then
+              echo "Existing installer differs or has no digest; refusing to replace it." >&2
+              exit 1
+            fi
+            echo "Matching installer already exists."
+          else
+            echo "Multiple installer assets found; refusing to replace them." >&2
+            exit 1
+          fi
