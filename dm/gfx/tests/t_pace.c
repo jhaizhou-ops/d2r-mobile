@@ -38,6 +38,12 @@ int main(void) {
         double got = nvn_pace_hz(h[i].scr, h[i].floor); int ok = got > h[i].want - 1e-9 && got < h[i].want + 1e-9;
         printf("%-52s 期望 %7.3f Hz → 真结果 %7.3f Hz %s\n", h[i].why, h[i].want, got, ok ? "✓" : "✗"); fail += !ok; n++;
     }
+    int targets[] = {30, 40, 60, 120};
+    for (int i = 0; i < (int)(sizeof targets / sizeof *targets); i++) {
+        int ok = nvn_android_target_hz(targets[i]) == targets[i];
+        printf("Android selected target %d fps %s\n", targets[i], ok ? "✓" : "✗");
+        fail += !ok; n++;
+    }
     printf("== %d 项，失败 %d ==\n", n, fail);
     return fail != 0;
 }

@@ -90,7 +90,7 @@ double mtl_display_refresh(void) { double hz = front_display_refresh(NULL, 0); r
 int mtl_display_hz(void) { return (int)(mtl_display_refresh() + 0.5); }
 double dm_pace_hz(double screen_hz, double floor_hz) { return nvn_pace_hz(screen_hz, floor_hz); }
 __attribute__((weak)) int dm_fps_setting(void){return 60;}
-int mtl_fps_target(void){return dm_fps_setting()==30?30:60;}
+int mtl_fps_target(void){int fps=dm_fps_setting();return fps==30||fps==40||fps==120?fps:60;}
 int mtl_link_active(void){return 0;}
 int mtl_link_wait_tick(uint64_t timeout){(void)timeout;return 0;}
 int mtl_warm_wait(int timeout){(void)timeout;return 0;}

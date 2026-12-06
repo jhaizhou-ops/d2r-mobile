@@ -29,3 +29,7 @@ static inline double nvn_pace_hz(double screen_hz, double floor_hz) {
     if (screen_hz <= 0 || floor_hz <= 0) return floor_hz;
     double k = (double)(long)(screen_hz / floor_hz + 0.02); return k >= 1 ? screen_hz / k : screen_hz;
 }
+
+static inline double nvn_android_target_hz(int fps) {
+    return fps == 30 || fps == 40 || fps == 120 ? fps : 60;
+}

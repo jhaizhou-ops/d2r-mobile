@@ -347,6 +347,25 @@ void timing_boundary(){
 std::atomic<double> perf_gpu_ms{-1},perf_cpu_ms{-1};
 extern "C" double xbg_recent_gpu_ms(void){return perf_gpu_ms.load();}
 extern "C" double xbg_recent_cpu_ms(void){return perf_cpu_ms.load();}
+#if defined(__ANDROID__)
+std::atomic<double> fast_gpu_ms{-1};
+std::atomic<uint64_t> fast_gpu_time{0};
+std::atomic<uint64_t> fast_gpu_generation{0},fast_gpu_published_generation{0},fast_gpu_after_frame{0};
+uint64_t fast_gpu_samples[6]{},fast_gpu_sum=0;
+uint64_t fast_gpu_writer_generation=0;
+unsigned fast_gpu_count=0,fast_gpu_next=0;
+extern "C" void xbg_fast_gpu_invalidate(uint64_t frame){
+    fast_gpu_after_frame.store(frame);
+    fast_gpu_generation.fetch_add(1);
+}
+extern "C" double xbg_fast_gpu_ms(void){
+    uint64_t generation=fast_gpu_generation.load();
+    if(generation!=fast_gpu_published_generation.load())return -1;
+    uint64_t t=fast_gpu_time.load();
+    double ms=fast_gpu_ms.load();
+    return generation==fast_gpu_generation.load() && t && timing_clock()-t<500000000ull?ms:-1;
+}
+#endif
 bool sync_mode=false; // diagnostic: marker files/gfx-sync-mode resolves all GPU results at each submit end
 std::atomic<uint64_t> completed{0};uint64_t submitted=0; // guest fence values: submitted xbg_submit calls / GPU-complete ones (see Slot::covers)
 // 完成通知（鸿蒙缺省开，DM_GFX_COMPLETION_WAIT=0/1 改）：游戏线程等 fence 时，目标批次一完成就从发布点被唤醒返回，不必排在后续提交后面等引擎锁。
@@ -831,7 +850,23 @@ void retire_slot(Slot &s){
         if(complete)span_us=double((last-first)&mask)*per;
         xbg_logf("NVN GPASS frame=%llu slot=%u ring=%u summary recorded=%zu complete=%zu skipped=%u queries=%u result=%d pass_us=%.0f compute_us=%.0f span_us=%.0f",(unsigned long long)s.prof_frame,s.prof_slot,unsigned(&s-slots),s.prof_recs.size(),complete,s.prof_skipped,s.prof_used,int(status),pass_us,compute_us,span_us);
     }
-    if(s.timestamps){uint64_t t[2]{};if(vkGetQueryPoolResults(cfg.device,s.timestamps,0,2,sizeof(t),t,8,VK_QUERY_RESULT_64_BIT)==VK_SUCCESS && t[1]>=t[0]){uint64_t mask=timestamp_bits<64?(uint64_t(1)<<timestamp_bits)-1:~0ull;const uint64_t ns=uint64_t(double((t[1]-t[0])&mask)*properties.limits.timestampPeriod);perf.gpu_ns+=ns;++perf.gpu_samples;hud::gpu_add(s.hud_frame,ns);}}
+    if(s.timestamps){uint64_t t[2]{};if(vkGetQueryPoolResults(cfg.device,s.timestamps,0,2,sizeof(t),t,8,VK_QUERY_RESULT_64_BIT)==VK_SUCCESS && t[1]>=t[0]){uint64_t mask=timestamp_bits<64?(uint64_t(1)<<timestamp_bits)-1:~0ull;const uint64_t ns=uint64_t(double((t[1]-t[0])&mask)*properties.limits.timestampPeriod);perf.gpu_ns+=ns;++perf.gpu_samples;hud::gpu_add(s.hud_frame,ns);
+#if defined(__ANDROID__)
+        uint64_t generation=fast_gpu_generation.load();
+        if(fast_gpu_writer_generation!=generation){
+            for(uint64_t &sample:fast_gpu_samples)sample=0;
+            fast_gpu_sum=0;fast_gpu_count=fast_gpu_next=0;fast_gpu_writer_generation=generation;
+        }
+        if(s.hud_frame>fast_gpu_after_frame.load()){
+            fast_gpu_sum-=fast_gpu_samples[fast_gpu_next];fast_gpu_samples[fast_gpu_next]=ns;fast_gpu_sum+=ns;
+            fast_gpu_next=(fast_gpu_next+1)%6;if(fast_gpu_count<6)++fast_gpu_count;
+            if(fast_gpu_count>=3){
+                fast_gpu_ms.store(double(fast_gpu_sum)/1e6/fast_gpu_count);
+                fast_gpu_time.store(timing_clock());fast_gpu_published_generation.store(generation);
+            }
+        }
+#endif
+    }}
     CPU_SCOPE(Cleanup);uint64_t c0=timing_clock();
     // One readback per occlusion pool (the fence has signalled, so every used query is available).
     {static std::vector<uint64_t> results;size_t used=s.occlusion_used;results.assign(used,0);
@@ -1044,7 +1079,7 @@ void perf_frame(){
     if(shaders_reused || shader_reuse_mismatches){xbg_logf("NVN PERF shader_reuse window reused=%llu mismatches=%llu",(unsigned long long)shaders_reused,(unsigned long long)shader_reuse_mismatches);shaders_reused=shader_reuse_mismatches=0;}
     if(wb_skip){xbg_logf("NVN PERF wbskip ab=%d skipped=%.1f (%.2fMB)",int(ab_frame_on),wb_skipped/f,wb_skipped_bytes/1048576.0/f);wb_skipped=wb_skipped_bytes=0;}
     if(pipe_memo){xbg_logf("NVN PERF pipememo ab=%d hits=%.1f misses=%.1f",int(ab_frame_on),pipe_memo_hits/f,pipe_memo_misses/f);pipe_memo_hits=pipe_memo_misses=0;}
-    {double gm=perf.gpu_samples?double(perf.gpu_ns)/1e6/f:-1.0,cm=double(perf.submit_cpu_ns)/1e6/f;perf_gpu_ms.store(gm);perf_cpu_ms.store(cm);}
+    {double gm=perf.gpu_samples*4>=perf.frames*3?double(perf.gpu_ns)/1e6/double(perf.gpu_samples):-1.0,cm=double(perf.submit_cpu_ns)/1e6/f;perf_gpu_ms.store(gm);perf_cpu_ms.store(cm);}
     perf=Perf{};perf.window_start=now;perf_timed_frames=0;
 }
 void occlusion_query(VkQueryPool &pool,uint32_t &index){

@@ -133,6 +133,7 @@ HLE_FORCE("_ZN2nn2oe20SetFocusHandlingModeENS0_17FocusHandlingModeE", "前后台
 // 游戏自带一个静态的 3D 渲染比例：渲染器对象（全局指针 [main+0x31e0848]）成员 +0x66a4（float，原版恒 1.0）。
 // 改分辨率函数 main+0x8582f0(输出宽, 输出高) → main+0x1627ef0 按「比例 × 输出宽高」重建 3D 目标（+0xee78 / +0xee7c），
 // 界面层与 Final Result 仍按输出尺寸（+0xee88 / +0xee8c）建，末端由游戏自己的放大着色器 ps_upsample_p 放回输出尺寸。
+// 这些成员偏移适用于 1.0.34；1.0.35 分别为 +0x66bc、+0xee98/+0xee9c、+0xeea8/+0xeeac。
 // 启动流程不调 0x8582f0，所以要主动调一次；调用点必须是游戏主线程取系统通知处——游戏自己处理模式切换的同一上下文
 // （在出图 HLE 里调会自锁：渲染锁已被出图路径持有）。
 // 缺省：iOS 0.75，Mac 宿主 1.0（画面闸门对 Switch 真值比）；DM_3D_SCALE=0.5–1.0 覆盖。
@@ -141,12 +142,13 @@ HLE_FORCE("_ZN2nn2oe20SetFocusHandlingModeENS0_17FocusHandlingModeE", "前后台
 // （与 perf.txt 同源），三级 配置值(0.75) → 0.72 → 0.70；下限 0.70（实看 0.65 有差别）。规则见 scale3d_ctl_step。
 // 开关：DM_3D_SCALE_DYN=0 关；DM_THERMAL_NOFALLBACK=1（功耗 / 帧时间测量）也关——测量时比例必须钉住。
 // DM_3D_SCALE_DYN_INJECT=帧起-帧止（按 dm_nvn_frame_count 计）：诊断，这段帧里把喂给控制器的间隔一律当两个周期（掉帧），段外当一个周期
-// （Mac 上没有上屏时刻，用它验降级 / 回升的整条链）。只在局内生效（不在局内不判），满 10 秒（5 窗）降第一档。
+// （Mac 上没有上屏时刻，用它验降级 / 回升的整条链）。安卓也会在选角画面判断，读取画面期间暂停；其他平台只在局内判断。
 // Notification: returns bool (w0); the host has no system notifications
 // ---------- 3D internal render scale ----------
 // The game has a built-in static 3D render scale: renderer object (global pointer [main+0x31e0848]) member +0x66a4 (float, always 1.0 in the original game).
 // The resolution-change function main+0x8582f0(output width, output height) → main+0x1627ef0 rebuilds the 3D targets at "scale × output size" (+0xee78 / +0xee7c),
 // while the UI layer and Final Result are still built at the output size (+0xee88 / +0xee8c), and at the end the game's own upscale shader ps_upsample_p scales back to the output size.
+// Those member offsets are for 1.0.34; 1.0.35 uses +0x66bc, +0xee98/+0xee9c, and +0xeea8/+0xeeac respectively.
 // The startup flow does not call 0x8582f0, so it must be called once proactively; the call site must be where the game main thread fetches system notifications, the same context in which the game itself handles mode switches
 // (calling it inside the present HLE self-deadlocks: the render lock is already held by the present path).
 // Default: iOS 0.75, Mac host 1.0 (the picture gate compares against Switch ground truth); DM_3D_SCALE=0.5–1.0 overrides.
@@ -155,7 +157,7 @@ HLE_FORCE("_ZN2nn2oe20SetFocusHandlingModeENS0_17FocusHandlingModeE", "前后台
 // (same source as perf.txt), three levels: configured value (0.75) → 0.72 → 0.70; floor 0.70 (0.65 is visibly different). Rules: see scale3d_ctl_step.
 // Switches: DM_3D_SCALE_DYN=0 disables it; DM_THERMAL_NOFALLBACK=1 (power / frame-time measurement) also disables it, since the scale must be pinned during measurement.
 // DM_3D_SCALE_DYN_INJECT=start frame-end frame (counted by dm_nvn_frame_count): diagnostics; within that frame range every interval fed to the controller is treated as two periods (dropped), outside it as one period
-// (the Mac has no present timestamps, so this verifies the whole downgrade / recovery chain). Active only in-game (no judging outside a game); the first level drops after a full 10 s (5 windows).
+// (the Mac has no present timestamps, so this verifies the whole downgrade / recovery chain). Android also judges the character-selection scene, but pauses during loading; other platforms judge only in-game.
 #include <TargetConditionals.h>
 // 3D 比例的档位表：0 档 = 配置值（iPhone 0.75），往下依次是表里低于配置值的各档（每档 0.05）；下限由 DM_3D_SCALE_FLOOR（缺省见 S3_FLOOR_DEF）截断。
 // 配置值 0.75 时档位仍是 0.75 / 0.70 / 0.65 / 0.60；配得更高（如 DM_3D_SCALE=0.85）时中间多出 0.80、0.75 两档，重场景一档档往下退。只动 3D 渲染比例，界面和文字不降
@@ -213,6 +215,9 @@ static float s3_cfg(void) {
 // 旧规则（窗帧率 < 目标 × 0.92 才降、只有 0.72 / 0.70 两档）在重场景降到 0.70 就到底了，热机稳态仍掉 12.6%（Hc 局）。
 // Pure-function controller (the unit test t_oe.c feeds it sequences directly): level 0 = configured value, higher = lower. The criterion counts only actual on-screen presentation:
 // Dropped frame = present interval > 1.5 × target period (25 ms at 60 fps), or discarded by the system (−1); one window every 2 s, recording the frames and dropped frames in it, keeping the last 30 windows (60 s).
+// Android uses a short rolling cadence window and recent GPU samples; low GPU time blocks reductions.
+// Recovery requires sustained clean cadence and predicted GPU headroom for the next scale.
+// The prediction conservatively treats the whole GPU frame as pixel-scaled; resize holds and a longer wait after a reversal limit oscillation.
 // Lower: dropped-frame rate over the last 5 windows (10 s) > 5% (fast: lower as soon as a heavy scene arrives), or over the last 30 windows (60 s) > 1.5% (slow: also lower on long-term minor drops) → down one level, pause judging for 3 s, clear window records.
 // Raise: 15 consecutive windows (30 s) without a dropped frame → up one level; if knocked back within 15 s of being raised, the next raise needs 45 consecutive windows (90 s).
 // Thresholds set from real-play recordings: real-play segment 2 (59+ fps, occasional stutter) worst 10 s 3.7%, per minute 0.97% / 0.47% / 0.39%, triggering neither rule; v1.0.15 warm-device heavy scene 12.6% triggers.
@@ -220,8 +225,10 @@ static float s3_cfg(void) {
 // screenshot, a save or a system notification are not helped by a lower resolution (on 2026-10-20 the Redmi test harness's screenshot every 10 s dropped
 // about 20 frames in a row each time, and the old count stepped down to 0.60); sustained load (long runs, or frequent short ones) still counts.
 // Old rule (lower only when the window frame rate < target × 0.92, only two levels 0.72 / 0.70) bottomed out at 0.70 in heavy scenes, and warm steady state still dropped 12.6% (Hc run).
-typedef struct { int level, max_level; double period_ms; uint64_t hold_until, last_up; double win_ms; unsigned win_n, win_d;
-                 uint16_t wn[30], wd[30]; int nw; int good_run, need_good; double last_r10, last_r60; unsigned run_n; double run_ms; } scale3d_ctl;
+typedef struct { int level, max_level, cpu_limited, load_aware; float cfg; double period_ms, drop_ratio, gpu_ms; uint64_t hold_until, last_up; double win_ms; unsigned win_n, win_d;
+                 uint16_t wn[30], wd[30]; int nw; int good_run, need_good; double last_r10, last_r60; unsigned run_n; double run_ms;
+                 double fast_iv[64], fast_sum, fast_good_ms; unsigned fast_first, fast_n;
+                 int awaiting_apply, waiting_gpu; uint64_t gpu_wait_until; } scale3d_ctl;
 #define S3_SEC 1000000000ull
 // 连续掉帧：只计前 S3_BURST_FRAMES 帧，连续满 S3_BURST_MS 之后才每帧都计
 // Runs of dropped frames: only the first S3_BURST_FRAMES count until the run has lasted S3_BURST_MS
@@ -230,17 +237,106 @@ typedef struct { int level, max_level; double period_ms; uint64_t hold_until, la
 static void scale3d_ctl_hold(scale3d_ctl *c, uint64_t now, uint64_t ns) {   // 停判一段时间（进局 / 回前台 / 换级之后）：窗与历史清零 | Pause judging for a while (after entering a game / returning to foreground / changing level): clear windows and history
     if (now + ns > c->hold_until) c->hold_until = now + ns;
     c->win_ms = 0; c->win_n = c->win_d = 0; c->nw = 0; c->good_run = 0; c->run_n = 0; c->run_ms = 0;
+    c->fast_sum = c->fast_good_ms = 0; c->fast_first = c->fast_n = 0;
+}
+static void scale3d_ctl_reset_history(scale3d_ctl *c, uint64_t now, uint64_t ns) {
+    c->last_up = 0; c->need_good = 0;
+    c->awaiting_apply = c->waiting_gpu = 0; c->gpu_wait_until = 0;
+    scale3d_ctl_hold(c, now, ns);
+}
+static int scale3d_ctl_scene(scale3d_ctl *c, uint64_t now, int *previous, int scene, int injecting) {
+    if (!scene) { *previous = 0; scale3d_ctl_hold(c, now, 0); return 0; }
+    if (*previous != scene) {
+        *previous = scene;
+        if (!injecting) scale3d_ctl_hold(c, now, 0);
+    }
+    return 1;
 }
 static double s3_rate(const scale3d_ctl *c, int k) {   // 最近 k 窗的掉帧率（窗不足 k 个按已有的算；没有窗返回 0） | Dropped-frame rate over the last k windows (fewer than k windows: compute over those present; no windows returns 0)
     unsigned n = 0, d = 0; for (int i = 0; i < k && i < c->nw; i++) { n += c->wn[i]; d += c->wd[i]; } return n ? (double)d / n : 0;
 }
+static int s3_cpu_limited(double gpu_ms, double period_ms) {
+    return gpu_ms > 0 && gpu_ms < period_ms * 0.65;
+}
+static int s3_gpu_headroom(const scale3d_ctl *c, double per) {
+    if (!c->load_aware || !(c->gpu_ms > 0)) return 1;
+    if (!(c->cfg > 0) || c->level <= 0) return 0;
+    double cur = s3_level_scale(c->cfg, c->level), next = s3_level_scale(c->cfg, c->level - 1);
+    double ratio = next / cur;
+    return c->gpu_ms * ratio * ratio <= per * 0.90;
+}
+static int s3_budget_level(const scale3d_ctl *c, double per) {
+    double current = s3_level_scale(c->cfg, c->level);
+    double budget = per * 0.90 * current * current;
+    for (int lv = 0; lv <= c->max_level; lv++) {
+        double scale = s3_level_scale(c->cfg, lv);
+        if (c->gpu_ms * scale * scale <= budget + 1e-8) return lv;
+    }
+    return c->max_level;
+}
+static void scale3d_ctl_applied(scale3d_ctl *c, uint64_t now) {
+    c->awaiting_apply = 0; c->waiting_gpu = 1; c->gpu_wait_until = now + S3_SEC / 2;
+    scale3d_ctl_hold(c, now, 0);
+}
+static int scale3d_ctl_fast(scale3d_ctl *c, double iv_ms, uint64_t now) {
+    if (now < c->hold_until || iv_ms <= 0) return c->level;
+    if (c->awaiting_apply) return c->level;
+    if (c->waiting_gpu) {
+        if (!(c->gpu_ms > 0) && now < c->gpu_wait_until) return c->level;
+        c->waiting_gpu = 0; scale3d_ctl_hold(c, now, 0);
+        return c->level;
+    }
+    double per = c->period_ms > 0 ? c->period_ms : 1000.0 / 60;
+    if (c->fast_n == 64) {
+        c->fast_sum -= c->fast_iv[c->fast_first];
+        c->fast_first = (c->fast_first + 1) % 64; c->fast_n--;
+    }
+    c->fast_iv[(c->fast_first + c->fast_n++) % 64] = iv_ms;
+    c->fast_sum += iv_ms;
+    while (c->fast_n > 1 && c->fast_sum - c->fast_iv[c->fast_first] >= 350.0) {
+        c->fast_sum -= c->fast_iv[c->fast_first];
+        c->fast_first = (c->fast_first + 1) % 64; c->fast_n--;
+    }
+    if (c->fast_sum < 350.0 || c->fast_n < 4) return c->level;
+    double avg = c->fast_sum / c->fast_n;
+    c->last_r10 = avg / per - 1.0; c->last_r60 = 0;
+    if (!c->cpu_limited && avg > per * 1.05 && c->level < c->max_level) {
+        int next = c->level;
+        if (c->gpu_ms > 0) next = s3_budget_level(c, per);
+        else {
+            unsigned slow = 0;
+            for (unsigned i = 0; i < c->fast_n; i++)
+                slow += c->fast_iv[(c->fast_first + i) % 64] > per * 1.10;
+            if (avg > per * 1.10 && slow * 5 >= c->fast_n * 3) next++;
+        }
+        if (next > c->level) {
+            c->level = next;
+            if (c->last_up && now - c->last_up < 2 * S3_SEC) c->need_good = 1;
+            c->awaiting_apply = 1; scale3d_ctl_hold(c, now, 0); return c->level;
+        }
+    }
+    if (avg <= per * 1.02 && s3_gpu_headroom(c, per)) {
+        c->fast_good_ms += iv_ms;
+        if (c->level > 0 && c->fast_good_ms >= (c->need_good ? 1650.0 : 1250.0)) {
+            int next = c->gpu_ms > 0 ? s3_budget_level(c, per) : c->level - 1;
+            if (next < c->level - 2) next = c->level - 2;
+            if (next < c->level) {
+                c->level = next; c->last_up = now; c->need_good = 0;
+                c->awaiting_apply = 1; scale3d_ctl_hold(c, now, 0); return c->level;
+            }
+        }
+    } else c->fast_good_ms = 0;
+    return c->level;
+}
 static int scale3d_ctl_step(scale3d_ctl *c, double iv_ms, uint64_t now) {   // 返回当前级 | returns the current level
+    if (c->load_aware) return scale3d_ctl_fast(c, iv_ms, now);
     if (now < c->hold_until || iv_ms == 0) return c->level;   // 停判中 / 无读数（0） | Judging paused / no reading (0)
     double per = c->period_ms > 0 ? c->period_ms : 1000.0 / 60;
+    double ratio = c->drop_ratio > 0 ? c->drop_ratio : 1.5;
     // 被丢弃（−1）也算掉帧；连续掉帧的计法见上
     // Discarded (−1) also counts as a dropped frame; how runs of dropped frames count: see above
     c->win_n++;
-    if (iv_ms < 0 || iv_ms > per * 1.5) { c->run_n++; c->run_ms += iv_ms > 0 ? iv_ms : per; if (c->run_n <= S3_BURST_FRAMES || c->run_ms >= S3_BURST_MS) c->win_d++; }
+    if (iv_ms < 0 || iv_ms > per * ratio) { c->run_n++; c->run_ms += iv_ms > 0 ? iv_ms : per; if (c->run_n <= S3_BURST_FRAMES || c->run_ms >= S3_BURST_MS) c->win_d++; }
     else { c->run_n = 0; c->run_ms = 0; }
     c->win_ms += iv_ms > 0 ? iv_ms : per;
     if (c->win_ms < 2000) return c->level;
@@ -248,18 +344,24 @@ static int scale3d_ctl_step(scale3d_ctl *c, double iv_ms, uint64_t now) {   // �
     c->wn[0] = (uint16_t)c->win_n; c->wd[0] = (uint16_t)c->win_d; if (c->nw < 30) c->nw++;
     int clean = c->win_d == 0; c->win_ms = 0; c->win_n = c->win_d = 0;
     c->last_r10 = s3_rate(c, 5); c->last_r60 = c->nw >= 30 ? s3_rate(c, 30) : 0;
-    if (c->level < c->max_level && ((c->nw >= 5 && c->last_r10 > 0.05) || (c->nw >= 30 && c->last_r60 > 0.015))) {
-        if (c->last_up && now - c->last_up < 15 * S3_SEC) c->need_good = 45;   // 刚升上去 15 秒内又掉：下次升要 90 秒 | Dropped again within 15 s of being raised: the next raise needs 90 s
-        c->level++; scale3d_ctl_hold(c, now, 3 * S3_SEC); return c->level;
+    if (!c->cpu_limited && c->level < c->max_level && ((c->nw >= 5 && c->last_r10 > 0.05) || (c->nw >= 30 && c->last_r60 > 0.015))) {
+        if (c->last_up && now - c->last_up < 15 * S3_SEC) c->need_good = 45;
+        c->level++;
+        scale3d_ctl_hold(c, now, 3 * S3_SEC); return c->level;
     }
-    if (clean) { if (++c->good_run >= (c->need_good ? c->need_good : 15) && c->level > 0) { c->level--; c->last_up = now; c->need_good = 0; scale3d_ctl_hold(c, now, 3 * S3_SEC); } }
+    int good_needed = c->need_good ? c->need_good : 15;
+    if (clean && s3_gpu_headroom(c, per)) { if (++c->good_run >= good_needed && c->level > 0) { c->level--; c->last_up = now; c->need_good = 0; scale3d_ctl_hold(c, now, 3 * S3_SEC); } }
     else c->good_run = 0;
     return c->level;
 }
 // 画质设置（做界面，这里给接口）：0 = 流畅优先（缺省，掉帧就自动降 3D 比例）；1 = 画质优先（不自动降，保持配置值）。档位名与缺省值等
 // Quality setting (UI to be built; this provides the interface): 0 = smoothness first (default; automatically lowers the 3D scale on frame drops); 1 = quality first (no automatic lowering, keeps the configured value). Level names, defaults, etc.
 static _Atomic int g_3d_quality_mode;
-void dm_3d_quality_mode_set(int mode) { atomic_store(&g_3d_quality_mode, mode == 1 ? 1 : 0); }
+static _Atomic unsigned g_3d_quality_generation;
+void dm_3d_quality_mode_set(int mode) {
+    int next = mode == 1 ? 1 : 0;
+    if (atomic_exchange(&g_3d_quality_mode, next) != next) atomic_fetch_add(&g_3d_quality_generation, 1);
+}
 int dm_3d_quality_mode_get(void) { return atomic_load(&g_3d_quality_mode); }
 static _Atomic int g_scale3d_level;
 static _Atomic int g_scale3d_resumed;
@@ -290,6 +392,10 @@ static const float g_s3g_mult[] = {0.92f, 0.85f, 0.78f, 0.72f, 0.66f, 0.60f};
 // g_s3g_scale（定义在上面 dm_3d_scale_level_set 前）> 0：覆盖动态档（scale3d_tick）
 // g_s3g_scale (defined above, before dm_3d_scale_level_set) > 0: overrides the dynamic level (scale3d_tick)
 __attribute__((weak)) double xbg_recent_gpu_ms(void) { return -1; }   // 空的弱定义（不是弱声明）：苹果链接器要求弱引用链接时有定义；Vulkan 后端 / 鸿蒙平台层给强定义 | empty weak definitions (not declarations): Apple's linker needs a weak reference to resolve; the Vulkan backend / HarmonyOS platform give the strong ones
+#if defined(__ANDROID__)
+__attribute__((weak)) double xbg_fast_gpu_ms(void) { return -1; }
+__attribute__((weak)) void xbg_fast_gpu_invalidate(uint64_t frame) { (void)frame; }
+#endif
 static int s3g_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("DM_3D_SCALE_GPU"); on = e && *e == '1'; } return on; }
 // GPU 控制器的配置值：手机同 s3_cfg（DM_3D_SCALE / 自定义页的档 / 0.75）；Mac 宿主照旧 DM_3D_SCALE 或 0.75
 // The GPU controller's configured value: on phones the same as s3_cfg (DM_3D_SCALE / the Custom page level / 0.75); the Mac host as before, DM_3D_SCALE or 0.75
@@ -300,6 +406,7 @@ static float s3g_cfg(void) {
 }
 static void s3g_feed(double iv_ms) {
     static double acc; static unsigned n; static uint64_t hold; static int lv, good, maxlv, was_in; static float cfg = -1, fl = -1;
+    static unsigned quality_generation;
     if (fl < 0) { const char *f = getenv("DM_3D_SCALE_GPU_FLOOR"); fl = f ? strtof(f, NULL) : 0.40f; }
     // 配置值变了（第一次，或自定义页换档）：重算最多降几档，档回到 0
     // The configured value changed (first time, or a Custom page level change): recompute how many levels it may go down, back to level 0
@@ -308,6 +415,11 @@ static void s3g_feed(double iv_ms) {
           maxlv = 0; for (int k = 0; k < (int)(sizeof g_s3g_mult / sizeof g_s3g_mult[0]); k++) if (cfg * g_s3g_mult[k] >= fl - 1e-4f) maxlv = k + 1;
           LOG("3D 比例控制（按 GPU 耗时）：配置 %.2f，最多降 %d 档（最低 %.2f）", cfg, maxlv, maxlv ? cfg * g_s3g_mult[maxlv - 1] : cfg); } }
     uint64_t now = now_ns();
+    unsigned generation = atomic_load(&g_3d_quality_generation);
+    if (generation != quality_generation) {
+        quality_generation = generation; lv = good = 0; acc = 0; n = 0; hold = now + 3 * S3_SEC;
+        atomic_store(&g_s3g_scale, 0.0f);
+    }
     if (!dm_ingame_now()) { was_in = 0; acc = 0; n = 0; return; }
     if (!was_in) { was_in = 1; hold = now + 20 * S3_SEC; }   // 刚进局的 20 秒是装载 | the first 20 s of a run are loading
     if (iv_ms > 0) { acc += iv_ms; n++; }
@@ -321,9 +433,19 @@ static void s3g_feed(double iv_ms) {
     if (lv != old) { hold = now + 4 * S3_SEC; atomic_store(&g_s3g_scale, lv ? cfg * g_s3g_mult[lv - 1] : 0.0f);
         LOG("3D 比例控制（按 GPU 耗时）：帧 %.1f ms、GPU %.1f ms → %s到第 %d 档（3D 比例 %.2f）", fr, g, lv > old ? "降" : "升", lv, lv ? cfg * g_s3g_mult[lv - 1] : cfg); }
 }
+static _Atomic float g_scale3d_cur = 1.0f;
 void dm_3d_scale_feed(double iv_ms) {   // 出图线程每帧调（diag.c dm_perf_present 转来）：实际上屏间隔 ms，−1 = 被丢弃，0 = 无读数 | called by the present thread every frame (forwarded from diag.c dm_perf_present): actual present interval in ms, −1 = dropped, 0 = no reading
     static scale3d_ctl c; static int on = -1; static long inj0 = -1, inj1 = -1; static float fl, mcfg = -1;
+    static unsigned quality_generation;
+#if defined(__ANDROID__)
+    const uint64_t settings_hold = 0;
+#else
+    const uint64_t settings_hold = 3 * S3_SEC;
+#endif
     if (on < 0) { const char *e = getenv("DM_3D_SCALE_DYN"), *j = getenv("DM_3D_SCALE_DYN_INJECT"); on = !(e && !strcmp(e, "0")) && !getenv("DM_THERMAL_NOFALLBACK");
+#if defined(__ANDROID__)
+        c.drop_ratio = 1.05;
+#endif
         if (j) { inj0 = atol(j); inj1 = strchr(j, '-') ? atol(strchr(j, '-') + 1) : inj0; }
         // 下限：档位表里不低于它的最深一档
         // Floor: the deepest level in the level table that is not below it
@@ -331,30 +453,87 @@ void dm_3d_scale_feed(double iv_ms) {   // 出图线程每帧调（diag.c dm_per
     // 配置值变了（第一次，或自定义页换档）：档位表跟着新配置值重排，从 0 档重新判
     // The configured value changed (first time, or a Custom page level change): the level table follows the new configured value, judging again from level 0
     { float cf = s3_cfg();
-      if (cf != mcfg) { if (mcfg >= 0) { c.level = 0; atomic_store(&g_scale3d_level, 0); scale3d_ctl_hold(&c, now_ns(), 3 * S3_SEC); }
+      if (cf != mcfg) { if (mcfg >= 0) { c.level = 0; atomic_store(&g_scale3d_level, 0); scale3d_ctl_reset_history(&c, now_ns(), settings_hold); }
           mcfg = cf; c.max_level = s3_max_level(cf, fl);
           LOG("3D 比例控制：%s，配置 %.2f，下限 %.2f（第 %d 档）", on ? "开" : "关", cf, s3_level_scale(cf, c.max_level), c.max_level); } }
     if (!on) return;
+    unsigned generation = atomic_load(&g_3d_quality_generation);
+    if (generation != quality_generation) {
+        quality_generation = generation; c.level = 0; atomic_store(&g_scale3d_level, 0); atomic_store(&g_s3g_scale, 0.0f);
+        scale3d_ctl_reset_history(&c, now_ns(), settings_hold);
+    }
     if (s3g_on() && atomic_load(&g_3d_quality_mode) != 1) { s3g_feed(iv_ms); return; }
     if (atomic_load(&g_3d_quality_mode) == 1) { if (c.level) { c.level = 0; LOG("3D 比例控制：画质优先，回到配置值"); } atomic_store(&g_scale3d_level, 0); return; }
     uint64_t now = now_ns();
-    if (atomic_exchange(&g_scale3d_resumed, 0)) scale3d_ctl_hold(&c, now, 3 * S3_SEC);
-    { static int was; int in = dm_ingame_now();   // 不在局内（菜单 / 读取）不判；刚进局的 20 秒也不判（进局头十几秒的慢帧是装载，不是 GPU 吃紧） | not judged outside a run (menu / loading); not judged in the first 20 seconds of a run either (slow frames in the first ten-odd seconds of a run are loading, not GPU pressure)
+    if (atomic_exchange(&g_scale3d_resumed, 0)) {
+#if defined(__ANDROID__)
+        scale3d_ctl_hold(&c, now, 0);
+#else
+        scale3d_ctl_hold(&c, now, 3 * S3_SEC);
+#endif
+    }
+#if defined(__ANDROID__)
+    { static int scene = -1; int dm_loadscreen_up(void);
+      int next = dm_loadscreen_up() ? 0 : dm_ingame_now() ? 2 : 1;
+      int previous = scene;
+      if (!scale3d_ctl_scene(&c, now, &scene, next, inj0 >= 0)) return;
+      if (scene != previous) {
+          xbg_fast_gpu_invalidate(dm_nvn_frame_count());
+          if (!c.awaiting_apply) scale3d_ctl_applied(&c, now);
+      } }
+#else
+    { static int was; int in = dm_ingame_now();
       if (!in) { was = 0; scale3d_ctl_hold(&c, now, S3_SEC); return; }
       if (!was) { was = 1; if (inj0 < 0) scale3d_ctl_hold(&c, now, 20 * S3_SEC); } }
+#endif
     { int mtl_fps_target(void); double mtl_display_refresh(void), dm_pace_hz(double, double), r = mtl_display_refresh(), hz = dm_pace_hz(r, 60);
-      double p = mtl_fps_target() == 30 ? 1000.0 / dm_pace_hz(r, 30) : hz != 60 ? 1000.0 / hz : 0; if (p != c.period_ms) { c.period_ms = p; scale3d_ctl_hold(&c, now, 2 * S3_SEC); } }   // 目标周期跟着出图帧率换（省电 30 帧、非 60 倍数的屏取整除档，如 144 Hz 屏 72），切换后停判 2 秒 | The target period follows the present frame rate (power saving 30 fps; screens not a multiple of 60 take the evenly dividing tier, e.g. 72 on a 144 Hz screen); checking pauses for 2 seconds after a switch
+#if defined(__ANDROID__)
+      double p = mtl_fps_target() == 60 ? 0 : 1000.0 / mtl_fps_target();
+#else
+      double p = mtl_fps_target() == 30 ? 1000.0 / dm_pace_hz(r, 30) : hz != 60 ? 1000.0 / hz : 0;
+#endif
+      (void)hz; if (p != c.period_ms) { c.period_ms = p;
+#if defined(__ANDROID__)
+        c.last_up = 0; c.need_good = 0; scale3d_ctl_hold(&c, now, 0);
+#else
+        scale3d_ctl_reset_history(&c, now, 2 * S3_SEC);
+#endif
+      } }
+#if defined(__ANDROID__)
+    { double per = c.period_ms > 0 ? c.period_ms : 1000.0 / 60, gpu = xbg_fast_gpu_ms();
+      c.load_aware = 1; c.cfg = mcfg; c.gpu_ms = gpu;
+      c.cpu_limited = s3_cpu_limited(gpu, per);
+      float want = s3_level_scale(c.cfg, c.level), applied = atomic_load(&g_scale3d_cur);
+      if (c.awaiting_apply && applied > want - 1e-4f && applied < want + 1e-4f) {
+          scale3d_ctl_applied(&c, now); c.gpu_ms = -1;
+      } }
+#endif
     if (inj0 >= 0) { long f = (long)dm_nvn_frame_count(); double per = c.period_ms > 0 ? c.period_ms : 1000.0 / 60; iv_ms = f >= inj0 && f <= inj1 ? 2 * per : per; }   // 注入：段内每帧当掉一帧（两个周期） | Injection: every frame within the segment counts as a dropped frame (two periods)
     int was = c.level, lv = scale3d_ctl_step(&c, iv_ms, now);
-    if (lv != was) LOG("3D 比例控制：最近 10 秒掉帧 %.1f%%、60 秒 %.1f%% → %s到第 %d 档（3D 比例 %.2f）%s", c.last_r10 * 100, c.last_r60 * 100, lv > was ? "降" : "升", lv,
-                       s3_level_scale(s3_cfg(), lv), c.need_good ? "（刚升又掉：下次升档要 90 秒）" : "");
+    if (lv != was) LOG("3D 比例控制：节奏偏差 %.1f%%、60 秒 %.1f%%，GPU %.1f ms、目标 %.1f ms → %s到第 %d 档（3D 比例 %.2f）%s", c.last_r10 * 100, c.last_r60 * 100,
+                       c.gpu_ms, c.period_ms > 0 ? c.period_ms : 1000.0 / 60, lv > was ? "降" : "升", lv,
+                       s3_level_scale(s3_cfg(), lv), c.need_good ? "（刚升又掉：延长回升等待）" : "");
     atomic_store(&g_scale3d_level, lv);
 }
 void dm_3d_scale_hot(int hot) { (void)hot; }   // 过热不再直接降档（改按实际掉帧）；保留符号给前端 | overheating no longer lowers the level directly (now by actual dropped frames); the symbol is kept for the front end
-static _Atomic float g_scale3d_cur = 1.0f;
-float dm_3d_scale_cur(void) { return atomic_load(&g_scale3d_cur); }
+#if defined(__ANDROID__) && !defined(NDEBUG)
+static _Atomic unsigned g_scale_diag_calls;
+static _Atomic int g_scale_diag_state;
+static _Atomic uint64_t g_scale_diag_next;
+#endif
+float dm_3d_scale_cur(void) {
+#if defined(__ANDROID__) && !defined(NDEBUG)
+    uint64_t now = now_ns(), next = atomic_load(&g_scale_diag_next);
+    if (now >= next && atomic_compare_exchange_strong(&g_scale_diag_next, &next, now + 10 * S3_SEC))
+        LOG("3D scale diagnostic: tick calls=%u state=%d", atomic_load(&g_scale_diag_calls), atomic_load(&g_scale_diag_state));
+#endif
+    return atomic_load(&g_scale3d_cur);
+}
 static void scale3d_tick(void) {
     static float cur = 1.0f; static module_t *main; static int found;
+#if defined(__ANDROID__) && !defined(NDEBUG)
+    atomic_fetch_add(&g_scale_diag_calls, 1);
+#endif
     if (!found) { found = 1; for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) main = &g_mod[i]; }
     // 配置值每次现取：自定义页换档后下一次就按新比例重建
     // The configured value is fetched every time: after a Custom page level change the next call rebuilds at the new scale
@@ -364,15 +543,54 @@ static void scale3d_tick(void) {
     int lv = atomic_load(&g_scale3d_level); float dyn = s3_level_scale(want_cfg, lv);
     if (s3g_on()) { float g = atomic_load(&g_s3g_scale); dyn = g > 0 && g < want_cfg ? g : want_cfg; }   // GPU 时间控制器（DM_3D_SCALE_GPU=1，鸿蒙缺省开）覆盖帧间隔档 | GPU-time controller (DM_3D_SCALE_GPU=1, on by default on HarmonyOS) overrides the frame-interval level
     float want = dm_nvn_ruler_truth() ? 1.0f : dyn;
-    if (want == cur || !main || dm_nvn_frame_count() < 30) return;
-    uintptr_t renderer = *(uintptr_t *)(main->base + DA(0x31e0848)); if (!renderer) return;
-    uint32_t ow = *(uint32_t *)(renderer + 0xee88), oh = *(uint32_t *)(renderer + 0xee8c); if (!ow || !oh) return;
+    if (want == cur || !main || dm_nvn_frame_count() < 30) {
+#if defined(__ANDROID__) && !defined(NDEBUG)
+        atomic_store(&g_scale_diag_state, want == cur ? 1 : !main ? 2 : 3);
+#endif
+        return;
+    }
+    uintptr_t renderer = *(uintptr_t *)(main->base + DA(0x31e0848));
+    if (!renderer) {
+#if defined(__ANDROID__) && !defined(NDEBUG)
+        atomic_store(&g_scale_diag_state, 4);
+#endif
+        return;
+    }
+    uintptr_t scale_off = g_game_rev == 35 ? 0x66bc : 0x66a4;
+    uintptr_t target_off = g_game_rev == 35 ? 0xee98 : 0xee78;
+    uintptr_t output_off = target_off + 0x10;
+    uint32_t ow = *(uint32_t *)(renderer + output_off), oh = *(uint32_t *)(renderer + output_off + 4);
+    if (!ow || !oh) {
+#if defined(__ANDROID__) && !defined(NDEBUG)
+        atomic_store(&g_scale_diag_state, 5);
+        static uint64_t next_detail;
+        uint64_t now = now_ns();
+        if (now >= next_detail) {
+            next_detail = now + 10 * S3_SEC;
+            LOG("3D scale diagnostic: renderer=%p scale=%g targets=%u x %u output=%u x %u",
+                (void *)renderer, *(float *)(renderer + scale_off),
+                *(uint32_t *)(renderer + target_off), *(uint32_t *)(renderer + target_off + 4), ow, oh);
+        }
+#endif
+        return;
+    }
+    uint64_t resize_start = now_ns(), resize_frame = dm_nvn_frame_count();
     { extern void mtl_rt_force_full(int) __attribute__((weak)); if (mtl_rt_force_full) mtl_rt_force_full(4); }   // 运行时外推：换比例前后几帧一律全画（主通道换尺寸那帧不能外推） | runtime extrapolation: the few frames before and after a scale change are all drawn in full (the frame where the main pass changes size cannot be extrapolated)
-    float *scale = (float *)(renderer + 0x66a4); dm_guest_write_prepare(scale, sizeof *scale); *scale = want;
+    float *scale = (float *)(renderer + scale_off); dm_guest_write_prepare(scale, sizeof *scale); *scale = want;
     ((void (*)(uint32_t, uint32_t))(main->base + DA(0x8582f0)))(ow, oh);
-    cur = want; atomic_store(&g_scale3d_cur, want);
-    LOG("3D 渲染比例 %.2f：3D 目标 %ux%u，输出 %ux%u（帧 %llu）", want, *(uint32_t *)(renderer + 0xee78), *(uint32_t *)(renderer + 0xee7c),
-        *(uint32_t *)(renderer + 0xee88), *(uint32_t *)(renderer + 0xee8c), (unsigned long long)dm_nvn_frame_count());
+    cur = want;
+#if defined(__ANDROID__)
+    xbg_fast_gpu_invalidate(resize_frame);
+    LOG("3D resize timing: frame=%llu elapsed_ms=%.2f", (unsigned long long)resize_frame, (now_ns() - resize_start) / 1e6);
+#else
+    (void)resize_start; (void)resize_frame;
+#endif
+    atomic_store(&g_scale3d_cur, want);
+#if defined(__ANDROID__) && !defined(NDEBUG)
+    atomic_store(&g_scale_diag_state, 6);
+#endif
+    LOG("3D 渲染比例 %.2f：3D 目标 %ux%u，输出 %ux%u（帧 %llu）", want, *(uint32_t *)(renderer + target_off), *(uint32_t *)(renderer + target_off + 4),
+        *(uint32_t *)(renderer + output_off), *(uint32_t *)(renderer + output_off + 4), (unsigned long long)dm_nvn_frame_count());
 }
 HLE_FORCE("_ZN2nn2oe25TryPopNotificationMessageEPj", "系统通知队列；前端状态变化入队", unsigned, h_oe_TryPopMsg, uint32_t *msg) {
     scale3d_tick();

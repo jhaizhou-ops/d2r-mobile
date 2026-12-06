@@ -1229,6 +1229,17 @@ _CUSTOM_LANG_H = _LANG_TOP + 2 * _LANG_OPT_H + 60
 _CUSTOM_ROW_H = [(0 if k in _CUSTOM_HIDDEN else _CUSTOM_LANG_H if k == 'lang' else 3 * _CUSTOM_LINE_H if k in ('cam', 'bright', 'scale3d') else _CUSTOM_Q3D_H if k in ('voice', 'q3d', 'touch_swap_above') else _CUSTOM_LINE_H) for k, _ in _CUSTOM_ALL] + [_CUSTOM_LINE_H] * _CUSTOM_TEST_ROWS
 _CUSTOM_Y = [_CUSTOM_TITLE_H + sum(_CUSTOM_ROW_H[:i]) for i in range(len(_CUSTOM_ROW_H))]
 _CUSTOM_H = _CUSTOM_TITLE_H + sum(_CUSTOM_ROW_H)
+def _custom_fps_row(i):
+    y = _CUSTOM_Y[i]
+    out = ('        { "type": "TextBoxWidget", "name": "TouchCustom_eco_fps_Text", "fields": { "rect": { "x": 0, "y": %d, "width": 600, "height": 180 }, "text": "@dmCustomFpsCap", "style": "$StyleSettingsText" } },\n' % y)
+    for x, name, value in ((620, 'TouchCustom_eco_fps', '30'), (820, 'TouchCustom_eco_fps_40', '40'), (1020, 'TouchCustom_eco_fps_60', '60'), (1220, 'TouchCustom_eco_fps_120', '120')):
+        out += ('        { "type": "ToggleButtonWidget", "name": "%s", "fields": { "rect": { "x": %d, "y": %d, "width": 70, "height": 70 }, "sound": "cursor_menu_select_hd", '
+                '"focusIndicatorPadding": "$OptionsToggleFocusIndicatorPadding", "focusIndicatorFilename": "$OptionsToggleFocusIndicatorFilename", "focusIndicatorOffset": { "x": 0, "y": -4 }, '
+                '"filename": "Lobby\\\\CreateGame\\\\CreateGame_AdvancedCheckbox", "untoggledFrame": 0, "untoggledPressedFrame": 1, "untoggledHoveredFrame": 3, "untoggledDisabledFrame": 2, '
+                '"toggledFrame": 4, "toggledPressedFrame": 5, "toggledHoveredFrame": 6, "onClickMessage": "PanelManager:ClosePanel:%s" } },\n'
+                '        { "type": "TextBoxWidget", "name": "%s_Label", "fields": { "rect": { "x": %d, "y": %d, "width": 120, "height": 70 }, "text": "%s", "style": "$StyleSettingsText" } },\n'
+                % (name, x, y + 55, name, name, x + 80, y + 55, value))
+    return out
 def _custom_toggle_row(i, key, label):
     y, h = _CUSTOM_Y[i], _CUSTOM_LINE_H
     return ('        { "type": "TextBoxWidget", "name": "TouchCustom_%s_Text", "fields": { "rect": { "x": 0, "y": %d, "width": 1000, "height": %d }, "text": "%s", "style": "$StyleSettingsText", "style/options/newlineHandling": "standard" } },\n'
@@ -1324,7 +1335,7 @@ def _custom_page(text):
            '            { "type": "TableWidget", "name": "OptionsTable", "fields": { "columns": [ "$OptionsTableColumn1", "$OptionsTableColumn2" ], "rowHeight": %d }, "children": [\n' % _CUSTOM_TITLE_H
            + title + '            ] },\n'
            + '            { "type": "Widget", "name": "TouchCustomRows", "fields": { "rect": { "x": 0, "y": 0, "width": 1500, "height": %d } }, "children": [\n' % _CUSTOM_H
-           + _custom_lang_row() + ''.join((_custom_q3d_row(i, k) if k in ('voice', 'q3d', 'touch_swap_above', 'cam', 'bright', 'scale3d') else _custom_toggle_row(i, k, l)) for i, (k, l) in enumerate(_CUSTOM_ALL) if i and k not in _CUSTOM_HIDDEN) + _CUSTOM_LANG_HINT
+           + _custom_lang_row() + ''.join((_custom_fps_row(i) if k == 'eco_fps' and os.environ.get('DM_OVERLAY_NO_ICLOUD') == '1' else _custom_q3d_row(i, k) if k in ('voice', 'q3d', 'touch_swap_above', 'cam', 'bright', 'scale3d') else _custom_toggle_row(i, k, l)) for i, (k, l) in enumerate(_CUSTOM_ALL) if i and k not in _CUSTOM_HIDDEN) + _CUSTOM_LANG_HINT
            + ''.join('        { "type": "TextBoxWidget", "name": "TouchCustomTest%d_Text", "fields": { "rect": { "x": 0, "y": %d, "width": 1000, "height": %d }, "text": "@KeyBindingTypeCustom", "style": "$StyleSettingsText" } },\n'
                      % (n, _CUSTOM_Y[len(_CUSTOM_ALL) + n], _CUSTOM_LINE_H) for n in range(_CUSTOM_TEST_ROWS)) +
            # 手柄模式的选中框（同符文之语清单 TouchRwSel）：框住十字键选中的那一行，宿主摆（dm_custom.c）；触屏模式一直在屏外（只把 x 挪出去、y 留在内容范围内：滚动区按子控件的范围算内容高度，y 放到 99999 会把可滚范围撑到十万）。和各行在同一个容器里，跟着滚

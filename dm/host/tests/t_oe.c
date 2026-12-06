@@ -106,6 +106,19 @@ static void test_scale3d(void) {
     // Custom page 3D resolution (dm_3d_scale_level_set, #149): non-phone builds (Mac host) do not follow the level, the configured value stays 1.0; at power saver 0.60 the default floor allows no lower level, at sharp 1.0 the deepest is level 8
     CHECK(s3_cfg() == 1.0f && (dm_3d_scale_level_set(0), s3_cfg() == 1.0f) && (dm_3d_scale_level_set(2), s3_cfg() == 1.0f), "3D 清晰度：非手机配置值恒 1.0");
     CHECK(s3_max_level(0.60f, S3_FLOOR_DEF) == 0 && s3_max_level(0.75f, S3_FLOOR_DEF) == 3 && s3_max_level(1.0f, S3_FLOOR_DEF) == 8, "3D 清晰度：三档的最深降档 0 / 3 / 8");
+    s3 = (scale3d_ctl){.level = 3, .max_level = 8, .last_up = 100, .need_good = 45,
+                       .win_n = 3, .win_d = 2, .nw = 2, .good_run = 4};
+    scale3d_ctl_reset_history(&s3, 9000 * S3_SEC, 2 * S3_SEC);
+    CHECK(s3.level == 3 && s3.max_level == 8 && s3.last_up == 0 && s3.need_good == 0 &&
+          s3.win_n == 0 && s3.win_d == 0 && s3.nw == 0 && s3.good_run == 0 &&
+          s3.hold_until == 9002 * S3_SEC,
+          "cap or quality change clears stale history without changing the configured bounds");
+    unsigned generation = atomic_load(&g_3d_quality_generation);
+    dm_3d_quality_mode_set(0);
+    CHECK(atomic_load(&g_3d_quality_generation) == generation, "unchanged quality mode does not reset the controller");
+    dm_3d_quality_mode_set(1);
+    CHECK(atomic_load(&g_3d_quality_generation) == generation + 1, "quality mode change requests a controller reset");
+    dm_3d_quality_mode_set(0);
     // 慢降：每窗 3 帧掉帧 + 114 帧正常（3 × 33.4 + 114 × 16.6667 = 2000.2 ms，一窗 117 帧，掉帧率 2.56%）
     // Slow lowering: per window 3 dropped frames + 114 normal frames (3 × 33.4 + 114 × 16.6667 = 2000.2 ms, 117 frames per window, dropped-frame rate 2.56%)
     s3 = (scale3d_ctl){.max_level = 2}; s3_now = 2000 * S3_SEC;
@@ -145,6 +158,103 @@ static void test_scale3d(void) {
     CHECK(s3_n(1000, 45.0) == 0, "30 帧档：45 ms（未超 50）不算掉帧");
     s3 = (scale3d_ctl){.max_level = 2, .period_ms = 1000.0 / 30}; s3_now = 6500 * S3_SEC;   // 新起：不带上一段留在窗里的半个窗 | Fresh start: does not carry the half window left over from the previous segment
     CHECK(s3_n(149, 66.7) == 0 && s3_n(1, 66.7) == 1, "30 帧档：66.7 ms 全掉帧满 5 窗（每窗 30 帧 = 2001 ms，共 150 帧）→ 降到 1 档");
+    s3 = (scale3d_ctl){.max_level = 2, .period_ms = 1000.0 / 30, .drop_ratio = 1.05}; s3_now = 6600 * S3_SEC;
+    CHECK(s3_n(600, 33.34) == 0, "Android 30 fps target: on-target cadence stays at full scale");
+    CHECK(s3_n(250, 43.5) == 1, "Android 30 fps target: sustained measured 23 fps steps down");
+    s3 = (scale3d_ctl){.max_level = 2, .period_ms = 1000.0 / 30, .drop_ratio = 1.15, .cpu_limited = 1}; s3_now = 6700 * S3_SEC;
+    CHECK(s3_n(1000, 43.5) == 0, "GPU headroom prevents lowering resolution in a CPU-limited scene");
+    CHECK(s3_cpu_limited(15, 1000.0 / 30) && !s3_cpu_limited(30, 1000.0 / 30) &&
+          s3_cpu_limited(8, 1000.0 / 60) && !s3_cpu_limited(-1, 1000.0 / 60),
+          "GPU headroom uses the active cap and missing telemetry does not block adaptation");
+    s3 = (scale3d_ctl){.max_level = 2, .period_ms = 1000.0 / 60, .drop_ratio = 1.15}; s3_now = 6800 * S3_SEC;
+    CHECK(s3_n(500, 20.0) == 1, "Android 60 fps target: sustained 50 fps steps down when GPU data is absent");
+    s3 = (scale3d_ctl){.max_level = 8, .cfg = 1.0f, .load_aware = 1, .gpu_ms = 50,
+                       .period_ms = 1000.0 / 30, .drop_ratio = 1.05}; s3_now = 6900 * S3_SEC;
+    CHECK(s3_n(8, 43.5) == 0 && s3_n(1, 43.5) == 5,
+          "50 ms GPU time predicts a direct 100% to 75% drop within half a second");
+    CHECK(s3.awaiting_apply && s3_n(100, 43.5) == 5,
+          "pending resize prevents cascading decisions before application");
+    scale3d_ctl_applied(&s3, s3_now); s3.gpu_ms = -1;
+    CHECK(s3_n(10, 43.5) == 5, "old GPU samples cannot trigger a post-resize decision");
+    s3.gpu_ms = 25; s3_one(43.5);
+    CHECK(s3_n(12, 33.34) == 5, "fresh GPU headroom discards the resize transient");
+    s3 = (scale3d_ctl){.level = 7, .max_level = 8, .cfg = 1.0f, .load_aware = 1, .gpu_ms = 42,
+                       .period_ms = 1000.0 / 30, .drop_ratio = 1.05}; s3_now = 7000 * S3_SEC;
+    CHECK(s3_n(9, 43.5) == 8 && s3_n(90, 43.5) == 8, "fast GPU response respects the resolution floor");
+    s3 = (scale3d_ctl){.max_level = 2, .cfg = 1.0f, .load_aware = 1, .gpu_ms = 34,
+                       .period_ms = 1000.0 / 30, .drop_ratio = 1.05}; s3_now = 7050 * S3_SEC;
+    CHECK(s3_n(9, 36.0) == 0 && s3_n(1, 36.0) == 2,
+          "sustained 27.8 fps is detected within half a second");
+    s3 = (scale3d_ctl){.max_level = 8, .cfg = 1.0f, .load_aware = 1, .gpu_ms = 30,
+                       .period_ms = 1000.0 / 60}; s3_now = 7070 * S3_SEC;
+    CHECK(s3_n(17, 20.0) == 0 && s3_n(1, 20.0) == 6,
+          "60 fps: sustained GPU overload predicts a direct drop within half a second");
+    s3 = (scale3d_ctl){.max_level = 8, .cfg = 1.0f, .load_aware = 1, .gpu_ms = -1,
+                       .period_ms = 1000.0 / 30}; s3_now = 7080 * S3_SEC;
+    CHECK(s3_n(9, 43.5) == 1, "missing GPU telemetry uses a conservative one-step cadence fallback");
+    scale3d_ctl_applied(&s3, s3_now);
+    CHECK(s3_n(11, 43.5) == 1 && s3_n(1, 43.5) == 1 &&
+          s3_n(9, 43.5) == 2, "missing telemetry resumes conservative decisions after the freshness timeout");
+    s3 = (scale3d_ctl){.max_level = 8, .cfg = 1.0f, .load_aware = 1, .gpu_ms = -1,
+                       .period_ms = 1000.0 / 30}; s3_now = 7090 * S3_SEC;
+    s3_n(10, 33.34); s3_one(100.0); s3_n(40, 33.34);
+    CHECK(s3.level == 0, "one slow frame does not trigger the missing-telemetry fallback");
+    s3 = (scale3d_ctl){.level = 3, .max_level = 8, .cfg = 1.0f, .load_aware = 1, .gpu_ms = 30,
+                       .period_ms = 1000.0 / 30, .drop_ratio = 1.15}; s3_now = 7100 * S3_SEC;
+    CHECK(s3_n(600, 33.34) == 3, "30 fps: on-target cadence cannot raise without projected GPU headroom");
+    s3.gpu_ms = 20;
+    CHECK(s3_n(38, 33.34) == 1, "30 fps: headroom raises by at most ten percentage points");
+    s3 = (scale3d_ctl){.level = 3, .max_level = 8, .cfg = 1.0f, .load_aware = 1, .gpu_ms = 14,
+                       .period_ms = 1000.0 / 60, .drop_ratio = 1.15}; s3_now = 7200 * S3_SEC;
+    CHECK(s3_n(180, F60) == 3, "60 fps: projected GPU cost blocks a premature quality increase");
+    s3.gpu_ms = 10;
+    CHECK(s3_n(75, F60) == 1, "60 fps: sustained GPU headroom raises image quality");
+    s3 = (scale3d_ctl){.level = 3, .max_level = 8, .cfg = 1.0f, .load_aware = 1, .gpu_ms = -1,
+                       .period_ms = 1000.0 / 60, .drop_ratio = 1.15}; s3_now = 7300 * S3_SEC;
+    CHECK(s3_n(94, F60) == 3 && s3_n(1, F60) == 2,
+          "missing GPU telemetry uses cadence-only recovery within two seconds");
+    s3 = (scale3d_ctl){.max_level = 8, .cfg = 1.0f, .load_aware = 1, .gpu_ms = 15, .cpu_limited = 1,
+                       .period_ms = 1000.0 / 30, .drop_ratio = 1.15}; s3_now = 7400 * S3_SEC;
+    CHECK(s3_n(500, 43.5) == 0, "a non-GPU-limited slowdown does not waste resolution");
+    s3 = (scale3d_ctl){.max_level = 8, .cfg = 1.0f, .load_aware = 1, .gpu_ms = 25,
+                       .period_ms = 1000.0 / 30}; s3_now = 7450 * S3_SEC;
+    CHECK(s3_n(100, 43.5) == 0, "GPU within budget does not force a resize for CPU or upload stalls");
+    s3 = (scale3d_ctl){.max_level = 8, .cfg = 1.0f, .load_aware = 1, .gpu_ms = 30,
+                       .period_ms = 1000.0 / 30, .drop_ratio = 1.15}; s3_now = 7500 * S3_SEC;
+    for (int i = 0; i < 600; i++) s3_one(i % 2 ? 41.67 : 25.0);
+    CHECK(s3.level == 0, "on-target average cadence with jitter does not reduce quality");
+    s3 = (scale3d_ctl){.max_level = 8, .cfg = 1.0f, .load_aware = 1, .gpu_ms = 24,
+                       .period_ms = 25.0}; s3_now = 7550 * S3_SEC;
+    for (int i = 0; i < 400; i++) s3_one(i % 2 ? 1000.0 / 30 : 1000.0 / 60);
+    CHECK(s3.level == 0, "40 fps: 60 Hz alternating presentation intervals do not cause a reduction");
+    s3 = (scale3d_ctl){.max_level = 8, .cfg = 1.0f, .load_aware = 1, .gpu_ms = 35,
+                       .period_ms = 25.0}; s3_now = 7560 * S3_SEC;
+    CHECK(s3_n(11, 33.4) == 4, "40 fps: sustained GPU overload predicts a direct reduction");
+    s3 = (scale3d_ctl){.max_level = 8, .cfg = 1.0f, .load_aware = 1, .gpu_ms = 7,
+                       .period_ms = 1000.0 / 120}; s3_now = 7570 * S3_SEC;
+    CHECK(s3_n(240, 1000.0 / 120) == 0, "120 fps: on-target cadence holds full scale");
+    s3.gpu_ms = 10;
+    CHECK(s3_n(35, 10.0) == 3, "120 fps: sustained GPU overload predicts a reduction");
+    s3 = (scale3d_ctl){.level = 2, .max_level = 8, .cfg = 1.0f, .load_aware = 1, .gpu_ms = 10,
+                       .period_ms = 1000.0 / 60, .drop_ratio = 1.15}; s3_now = 7600 * S3_SEC;
+    CHECK(s3_n(94, F60) == 2 && s3_n(1, F60) == 0, "GPU headroom recovers a bounded jump in 1-2 seconds");
+    scale3d_ctl_applied(&s3, s3_now); s3_one(F60);
+    s3.gpu_ms = 30;
+    CHECK(s3_n(18, 20.0) == 6 && s3.need_good == 1, "a quick reversal increases the recovery wait");
+    scale3d_ctl_applied(&s3, s3_now); s3.gpu_ms = 10; s3_one(F60);
+    s3.gpu_ms = 10;
+    CHECK(s3_n(118, F60) == 6 && s3_n(2, F60) == 4,
+          "headroom must persist for roughly two seconds after a reversal");
+    s3 = (scale3d_ctl){.level = 2, .max_level = 8, .win_n = 5, .nw = 2}; s3_now = 7700 * S3_SEC;
+    int scene = -1;
+    CHECK(scale3d_ctl_scene(&s3, s3_now, &scene, 1, 0) && scene == 1 &&
+          s3.level == 2 && s3.nw == 0 && s3.hold_until == s3_now,
+          "character selection can adapt immediately");
+    CHECK(!scale3d_ctl_scene(&s3, s3_now + 7 * S3_SEC, &scene, 0, 0) && scene == 0,
+          "loading screens suspend resolution decisions");
+    CHECK(scale3d_ctl_scene(&s3, s3_now + 9 * S3_SEC, &scene, 2, 0) && scene == 2 &&
+          s3.level == 2 && s3.hold_until == s3_now + 9 * S3_SEC,
+          "entering gameplay preserves the scale and clears stale loading history");
     // 偶发卡顿：每约 10 秒一次连掉 20 帧（截图那样，约 0.67 秒）→ 每次只计 3 帧，90 秒都不降（旧计法 60 秒时掉帧率 3.3% > 1.5% 会降）
     // One-off stalls: 20 dropped frames in a row about every 10 s (like a screenshot, about 0.67 s) -> each counts 3, no step in 90 s (the old count reached 3.3% > 1.5% at 60 s and stepped down)
     s3 = (scale3d_ctl){.max_level = 2}; s3_now = 7000 * S3_SEC;
