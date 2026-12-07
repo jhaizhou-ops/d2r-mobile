@@ -19,6 +19,18 @@ public class TextInputRulesTest {
         equal(1, TextInputRules.nameError("A"));
         equal(2, TextInputRules.nameError("Ab-"));
         equal(0, TextInputRules.nameError("Ab"));
-        System.out.println("TextInputRules OK (12 cases)");
+        equal(true, TextInputRules.blocksWhileComposing("zh-CN"));
+        equal(true, TextInputRules.blocksWhileComposing("zh_TW"));
+        equal(true, TextInputRules.blocksWhileComposing("ja"));
+        equal(true, TextInputRules.blocksWhileComposing("ko-KR"));
+        equal(true, TextInputRules.blocksWhileComposing("yue-Hant-HK"));
+        equal(true, TextInputRules.blocksWhileComposing(""));
+        equal(true, TextInputRules.blocksWhileComposing(null));
+        equal(true, TextInputRules.blocksWhileComposing("und"));
+        equal(false, TextInputRules.blocksWhileComposing("en-US"));
+        equal(false, TextInputRules.blocksWhileComposing("en_GB"));
+        equal(false, TextInputRules.blocksWhileComposing("ru"));
+        equal(false, TextInputRules.blocksWhileComposing("pt-BR"));
+        System.out.println("TextInputRules OK (24 cases)");
     }
 }

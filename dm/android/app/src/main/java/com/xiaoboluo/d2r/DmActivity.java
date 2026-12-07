@@ -23,6 +23,8 @@ import android.text.TextWatcher;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.InputMethodSubtype;
+import android.view.inputmethod.InputMethodManager;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
@@ -525,6 +527,17 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
         activity.runOnUiThread(() -> activity.openInput(id, title, sub, guide, initial, maxChars, nameRule != 0, numericMax));
     }
 
+    // 当前键盘的语言（BCP 47）；旧输入法只填 locale。读不到时返回空串（按中日韩处理，照旧挡）。
+    // The current keyboard's language (BCP 47); older keyboards only fill in the locale. Empty when unknown (treated as CJK: blocks as before).
+    @SuppressWarnings("deprecation")
+    private String imeLanguageTag() {
+        InputMethodManager imm = getSystemService(InputMethodManager.class);
+        InputMethodSubtype subtype = imm == null ? null : imm.getCurrentInputMethodSubtype();
+        if (subtype == null) return "";
+        String tag = subtype.getLanguageTag();
+        return tag != null && !tag.isEmpty() ? tag : subtype.getLocale();
+    }
+
     private void openInput(long id, String title, String sub, String guide, String initial,
                            int maxChars, boolean nameRule, int numericMax) {
         if (!resumed || isFinishing() || isDestroyed() || inputDialog != null) { nativeTextResult(id, false, ""); return; }
@@ -550,11 +563,16 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
             if (resumed) immersive();
         });
         dialog.setOnShowListener(d -> {
+            // 组字中的文字：中日韩输入法要先选完字（挡住「确定」）；其他键盘按空格前整词都算组字，按规整后的样子判对错（#354）。
+            // Composing text: Chinese / Japanese / Korean keyboards must finish first (OK disabled); on other keyboards the whole word stays
+            // composing until space, so it is judged as it will be after normalizing (#354).
             Runnable check = () -> {
                 boolean composing = BaseInputConnection.getComposingSpanStart(input.getText()) >= 0;
-                int error = nameRule ? TextInputRules.nameError(input.getText().toString()) : 0;
-                input.setError(composing ? getString(R.string.dmNamePickIme) : error == 1 ? getString(R.string.dmNameTooShort) : error == 2 ? getString(R.string.dmNameEdge) : null);
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(!composing && error == 0);
+                boolean blocking = composing && TextInputRules.blocksWhileComposing(imeLanguageTag());
+                String value = composing ? TextInputRules.normalize(input.getText().toString(), maxChars, nameRule, numericMax) : input.getText().toString();
+                int error = nameRule ? TextInputRules.nameError(value) : 0;
+                input.setError(blocking ? getString(R.string.dmNamePickIme) : error == 1 ? getString(R.string.dmNameTooShort) : error == 2 ? getString(R.string.dmNameEdge) : null);
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(!blocking && error == 0);
             };
             Runnable settle = () -> {
                 Editable text = input.getText();
@@ -593,8 +611,21 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
                 public void afterTextChanged(Editable text) { settle.run(); }
             });
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                Editable text = input.getText();
+                String value = text.toString();
+                // 键盘还在组字（非中日韩键盘）：先把组字收成正式文字、让键盘重新接上这个框，再按规整后的值提交
+                // The keyboard is still composing (not a CJK keyboard): end the composing so the text is final, restart the keyboard on this field,
+                // then submit the normalized value
+                if (BaseInputConnection.getComposingSpanStart(text) >= 0) {
+                    if (TextInputRules.blocksWhileComposing(imeLanguageTag())) { check.run(); return; }
+                    BaseInputConnection.removeComposingSpans(text);
+                    InputMethodManager imm = getSystemService(InputMethodManager.class);
+                    if (imm != null) imm.restartInput(input);
+                    value = TextInputRules.normalize(value, maxChars, nameRule, numericMax);
+                    if (nameRule && TextInputRules.nameError(value) != 0) { input.setText(value); input.setSelection(input.length()); return; }
+                }
                 finished[0] = true;
-                nativeTextResult(id, true, input.getText().toString());
+                nativeTextResult(id, true, value);
                 dialog.dismiss();
             });
             check.run();
