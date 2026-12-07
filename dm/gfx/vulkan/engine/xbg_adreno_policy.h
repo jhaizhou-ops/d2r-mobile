@@ -138,3 +138,20 @@ inline bool xbg_adreno_dispatch_guard_option(bool marker_present,int marker,cons
     if(driver_overruns)return true;
     return environment && atoi(environment)!=0;
 }
+
+// 老 Adreno 6xx 驱动的选票上限（#265 #266 #307）：计算着色器的 ballot 多于 4 条时建管线失败（-13，Adreno 650 的 512.502 驱动实测），
+// 流体着色器 098a126f92bf533a 有 8 条，火与烟成了方块。载入时把线程束聚合追加的选票换成每车道一位（xbg_spirv_ballot.cpp）。
+// 标记文件 gfx-ballot-self 可显式开关（1 / 0），优先顺序同上面的派发范围检查；环境变量 DM_GFX_BALLOT_SELF 给别的机型打开。
+// Old Adreno 6xx drivers' ballot limit (#265 #266 #307): building a compute pipeline with more than 4 ballots fails (-13,
+// measured on the Adreno 650's 512.502 driver), and the fluid shader 098a126f92bf533a has 8, so fire and smoke turn into
+// squares. At load the ballots of warp-aggregated appends become each lane's own bit (xbg_spirv_ballot.cpp). The marker file
+// gfx-ballot-self turns it on or off explicitly (1 / 0), with the same precedence as the dispatch-range check above; the
+// environment variable DM_GFX_BALLOT_SELF turns it on for other models.
+inline bool xbg_adreno_ballot_limit(uint32_t vendor_id,const char *device_name,uint32_t device_id=0){
+    if(vendor_id!=0x5143)return false;
+    const int model=xbg_adreno_model_of(device_name,device_id);
+    return model>=600 && model<700;
+}
+inline bool xbg_adreno_ballot_self_option(bool marker_present,int marker,const char *environment,bool ballot_limit){
+    return xbg_adreno_dispatch_guard_option(marker_present,marker,environment,ballot_limit);
+}
