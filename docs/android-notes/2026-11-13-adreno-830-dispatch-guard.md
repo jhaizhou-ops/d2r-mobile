@@ -20,9 +20,11 @@ if (any(gl_WorkGroupID >= gl_NumWorkGroups) || any(gl_LocalInvocationID >= local
     any(gl_WorkGroupID * local size + gl_LocalInvocationID >= gl_NumWorkGroups * local size)) return;
 ```
 
-An invocation inside the range computes exactly what it did. On by default on Qualcomm Adreno 8xx (`xbg_adreno_dispatch_overruns`), marker file `gfx-dispatch-guard` (1 / 0) to force it, environment `DM_GFX_DISPATCH_GUARD` for other GPUs. The module loaders apply it after the other rewrites; the import pack is unchanged.
+An invocation inside the range computes exactly what it did. On by default on Qualcomm Adreno 8xx and, since #320, on the Adreno 722 with a driver from the 0x8032 branch (`xbg_adreno_dispatch_overruns`), marker file `gfx-dispatch-guard` (1 / 0) to force it, environment `DM_GFX_DISPATCH_GUARD` for other GPUs. The module loaders apply it after the other rewrites; the import pack is unchanged.
 
 **Why the position comparison.** In the light-list shader the extra invocations have an in-range work group id and an out-of-range local id (y 4–7). The 830's compiler takes the local id to be below the local size and removes a comparison of the local id with the literal size, so the first version of the check (the first two terms alone) changed nothing. Comparisons with limits read from a buffer, and the position comparison above, are kept.
+
+**Old drivers (2026-12-03).** Forcing the check on with the marker on a Redmi K50 Ultra (Adreno 730, driver 0x8026705f, Vulkan 1.1) turned the whole 3D scene black (13 shaders guarded, no error, only the UI drawn). The 722 in #320 runs driver 0x80320049, the same branch as the 830s where the check is proven (0x8032004a, 0x80320050), so the 722 default requires that branch. Don't force the check on older drivers.
 
 **Risk.** The position comparison stays with today's driver. A later driver could reason it away as well (the local id is below the size, the work group id below the count), and the flicker would come back without anything failing. A check whose limit is read from a buffer cannot be removed; for every compute shader that needs the dispatch size passed in (a push constant), which changes how compute pipeline layouts are made (layout keys, warm-up list). Left until it is needed. After a driver update on an Adreno 8xx phone, look at the River of Flame waypoint.
 
