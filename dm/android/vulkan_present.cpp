@@ -24,6 +24,8 @@
 #include <sched.h>
 #include <unistd.h>
 #include <time.h>
+#include <dirent.h>
+#include <unordered_map>
 extern "C" double dm_present_period(void);
 // 错过上屏节拍的帧数（晚于「上次期望时刻 + 周期」2 ms 以上）；自适应出图档按它降档 / 试升
 // Frames that missed their display slot (more than 2 ms later than "previous desired time + period"); the adaptive present tier steps down / probes up by it
@@ -150,24 +152,249 @@ bool present_timing=false;VkQueryPool present_queries=VK_NULL_HANDLE;bool presen
 // (in-process A/B, CPU 17.1 -> 14.3 ms). MIUI rewrites thread affinity masks, so the pin is checked every 120 presents.
 // Marker gfx-no-pin turns it off and gfx-pin-cpu = hex mask picks the cores; gfx-ab-toggle = N with gfx-ab-target = pin
 // alternates pinned and released every N seconds, in phase with the engine's A/B (its PERF lines carry ab=).
+// Multi-cluster energy-aware topology scheduler + plain Android ADPF (APerformanceHintManager):
+// Auto-detects CPU clusters via cpuinfo_max_freq. On 3/4-cluster big.LITTLE SoCs (e.g. Snapdragon 8 Gen 3),
+// keeps the prime core (Cortex-X4) parked at idle, offloads lightweight/audio/present/UI/JVM threads to
+// little efficiency cores, and runs active game + render-translation threads on mid performance cores.
+// Markers: gfx-sd8g3-sched (0=legacy prime pin, 1=mid-all EAS spread [default], 2=tight primary mid cluster),
+// gfx-adpf (0=off), gfx-pin-cpu / gfx-no-pin override as before.
+struct SocTopo {
+    unsigned all_mask=0, little_mask=0, mid_all_mask=0, mid_lo_mask=0, mid_hi_mask=0, prime_mask=0;
+    bool ready=false, heterogenous=false;
+};
+SocTopo g_topo;
+int sd8g3_sched_mode=1;
+bool sd8g3_burst_wide=false;int sd8g3_heavy_streak=0;
 unsigned pin_mask=0;int pin_ab=0;int pin_state=-1;unsigned pin_presents=0,pin_drifts=0,pin_failures=0;cpu_set_t pin_original;bool pin_have_original=false;
-unsigned fastest_cores(){
-    unsigned best=0,mask=0,present=0;
-    for(int c=0;c<32;c++){char path[96];snprintf(path,sizeof path,"/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq",c);FILE *f=fopen(path,"rb");if(!f)continue;
-        unsigned v=0;if(fscanf(f,"%u",&v)==1 && v){present|=1u<<c;if(v>best){best=v;mask=0;}if(v==best)mask|=1u<<c;}fclose(f);}
-    return mask==present?0:mask;   // one core class: nothing to pick
+
+void sd8g3_detect_topology(){
+    if(g_topo.ready)return;
+    g_topo.ready=true;
+    unsigned freqs[32]{};unsigned max_f=0,min_f=UINT32_MAX;
+    for(int c=0;c<32;c++){
+        char path[96];snprintf(path,sizeof path,"/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq",c);
+        FILE *f=fopen(path,"rb");if(!f)continue;
+        unsigned v=0;if(fscanf(f,"%u",&v)==1 && v){freqs[c]=v;g_topo.all_mask|=1u<<c;if(v>max_f)max_f=v;if(v<min_f)min_f=v;}
+        fclose(f);
+    }
+    if(!g_topo.all_mask || max_f==min_f)return;
+    g_topo.heterogenous=true;
+    unsigned mid_min=UINT32_MAX, mid_max=0;
+    for(int c=0;c<32;c++){
+        if(!freqs[c])continue;
+        if(freqs[c]==min_f)g_topo.little_mask|=1u<<c;
+        else if(freqs[c]==max_f)g_topo.prime_mask|=1u<<c;
+        else{g_topo.mid_all_mask|=1u<<c;if(freqs[c]<mid_min)mid_min=freqs[c];if(freqs[c]>mid_max)mid_max=freqs[c];}
+    }
+    if(!g_topo.mid_all_mask){
+        g_topo.mid_all_mask=g_topo.prime_mask;g_topo.mid_lo_mask=g_topo.prime_mask;g_topo.mid_hi_mask=g_topo.prime_mask;g_topo.prime_mask=0;
+    }else{
+        unsigned mask_min=0,mask_max=0;
+        for(int c=0;c<32;c++){
+            if(!freqs[c] || freqs[c]==min_f || freqs[c]==max_f)continue;
+            if(freqs[c]==mid_min)mask_min|=1u<<c;
+            if(freqs[c]==mid_max)mask_max|=1u<<c;
+        }
+        int cnt_min=__builtin_popcount(mask_min), cnt_max=__builtin_popcount(mask_max);
+        if(cnt_max>=3 && cnt_max>cnt_min)g_topo.mid_lo_mask=mask_max;
+        else if(cnt_min>=3)g_topo.mid_lo_mask=mask_min;
+        else g_topo.mid_lo_mask=g_topo.mid_all_mask;
+        g_topo.mid_hi_mask=mask_max?mask_max:g_topo.mid_all_mask;
+    }
 }
+unsigned fastest_cores(){
+    sd8g3_detect_topology();
+    if(!g_topo.heterogenous)return 0;
+    if(sd8g3_sched_mode==2 && g_topo.mid_lo_mask)return g_topo.mid_lo_mask;
+    if(sd8g3_sched_mode>=1 && g_topo.mid_all_mask)return g_topo.mid_all_mask;
+    return g_topo.prime_mask?g_topo.prime_mask:g_topo.mid_all_mask;
+}
+static void set_tid_mask(pid_t tid, unsigned mask){
+    if(!mask)return;
+    cpu_set_t want, cur;CPU_ZERO(&want);CPU_ZERO(&cur);
+    for(int c=0;c<32;c++)if((mask>>c)&1u)CPU_SET(c,&want);
+    if(sched_getaffinity(tid,sizeof cur,&cur)==0 && CPU_EQUAL(&cur,&want))return;
+    sched_setaffinity(tid,sizeof want,&want);
+}
+static bool is_always_little_thread(const char *comm){
+    static const char *const kPrefixes[]={
+        "vk-present","AudioTrack","AAudio","RenderThread","Binder:","HeapTask","Finalizer",
+        "ReferenceQueue","Jit","Profile","Signal Catcher","poolreset","warm","dm-log",
+        "dm-touch","queued-work","hwui","Surface","GLThread","Connectivity","AsyncTask",
+        "Measurement","OkHttp","Firebase","Thread-","NDK Media","MediaCodec","Timer-",
+        "Audio","Choreographer","android.bg","android.ui","Input"
+    };
+    for(const char *p:kPrefixes)if(strncmp(comm,p,strlen(p))==0)return true;
+    return false;
+}
+struct TidCpuPrev { uint64_t ticks=0; bool on_mid=false; };
+std::unordered_map<pid_t,TidCpuPrev> g_tid_prev;
+uint64_t g_sweep_last_ns=0;
+int g_sweep_prev_little=-1,g_sweep_prev_mid=-1;
+
+void sd8g3_sweep_threads(pid_t render_tid){
+    if(sd8g3_sched_mode<=0 || !g_topo.heterogenous || !g_topo.little_mask || !g_topo.mid_all_mask)return;
+    const unsigned active_mask=(sd8g3_sched_mode==2 && !sd8g3_burst_wide && g_topo.mid_lo_mask)?g_topo.mid_lo_mask:g_topo.mid_all_mask;
+    timespec ts{};clock_gettime(CLOCK_MONOTONIC,&ts);
+    uint64_t now_ns=uint64_t(ts.tv_sec)*1000000000ull+uint64_t(ts.tv_nsec);
+    double dt_s=g_sweep_last_ns?(double(now_ns-g_sweep_last_ns)*1e-9):0.0;
+    g_sweep_last_ns=now_ns;
+    static long clk_tck=0;if(!clk_tck){clk_tck=sysconf(_SC_CLK_TCK);if(clk_tck<=0)clk_tck=100;}
+    DIR *dir=opendir("/proc/self/task");if(!dir)return;
+    std::unordered_map<pid_t,TidCpuPrev> next_map;next_map.reserve(64);
+    int n_little=0,n_mid=0;
+    while(dirent *de=readdir(dir)){
+        if(de->d_name[0]<'0'||de->d_name[0]>'9')continue;
+        pid_t tid=pid_t(atoi(de->d_name));if(tid<=0)continue;
+        char comm[64]={0};
+        char p_comm[64];snprintf(p_comm,sizeof p_comm,"/proc/self/task/%d/comm",int(tid));
+        if(FILE *fc=fopen(p_comm,"rb")){if(fgets(comm,sizeof comm,fc)){size_t l=strlen(comm);while(l&&(comm[l-1]=='
+'||comm[l-1]=='
+'))comm[--l]=0;}fclose(fc);}
+        uint64_t ticks=0;
+        char p_stat[64];snprintf(p_stat,sizeof p_stat,"/proc/self/task/%d/stat",int(tid));
+        if(FILE *fs=fopen(p_stat,"rb")){
+            char buf[512];size_t nr=fread(buf,1,sizeof(buf)-1,fs);fclose(fs);buf[nr]=0;
+            if(char *rp=strrchr(buf,')')){
+                const char *q=rp+2;
+                unsigned long long ut=0,st=0;
+                if(sscanf(q,"%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %llu %llu",&ut,&st)==2)ticks=ut+st;
+            }
+        }
+        auto prev_it=g_tid_prev.find(tid);
+        bool was_mid=(prev_it!=g_tid_prev.end())?prev_it->second.on_mid:false;
+        double pct=0.0;
+        if(prev_it!=g_tid_prev.end() && dt_s>0.2 && ticks>=prev_it->second.ticks){
+            pct=100.0*(double(ticks-prev_it->second.ticks)/double(clk_tck))/dt_s;
+        }
+        bool want_mid=false;
+        if(tid==render_tid || strcmp(comm,"nvn-translate")==0){
+            want_mid=true;
+        }else if(is_always_little_thread(comm)){
+            want_mid=false;
+        }else if(dt_s<=0.2 || prev_it==g_tid_prev.end()){
+            want_mid=(strstr(comm,"d2r")!=nullptr || strncmp(comm,"dm",2)==0);
+        }else{
+            want_mid=was_mid?(pct>=6.0):(pct>=12.0);
+        }
+        set_tid_mask(tid,want_mid?active_mask:g_topo.little_mask);
+        if(want_mid)++n_mid;else ++n_little;
+        next_map[tid]={ticks,want_mid};
+    }
+    closedir(dir);
+    g_tid_prev.swap(next_map);
+    if(n_little!=g_sweep_prev_little || n_mid!=g_sweep_prev_mid){
+        g_sweep_prev_little=n_little;g_sweep_prev_mid=n_mid;
+        vlog("NVN SoC sched(mode=%d wide=%d): little=0x%x(%d) mid=0x%x(%d) prime=0x%x(parked)",
+            sd8g3_sched_mode,int(sd8g3_burst_wide),g_topo.little_mask,n_little,active_mask,n_mid,g_topo.prime_mask);
+    }
+}
+
+struct APerformanceHintManager;
+struct APerformanceHintSession;
+struct AdpfState {
+    bool probed=false, enabled=true, burst=false;
+    APerformanceHintManager *mgr=nullptr;
+    APerformanceHintSession *sess=nullptr;
+    APerformanceHintManager* (*fn_get_mgr)()=nullptr;
+    APerformanceHintSession* (*fn_create)(APerformanceHintManager*,const int32_t*,size_t,int64_t)=nullptr;
+    int (*fn_report)(APerformanceHintSession*,int64_t)=nullptr;
+    int (*fn_update)(APerformanceHintSession*,int64_t)=nullptr;
+    void (*fn_close)(APerformanceHintSession*)=nullptr;
+    pid_t bound_tid=0;
+    int64_t last_wall_ns=0, last_cpu_ns=0, cur_target_ns=16150000LL;
+    int calm_streak=0;
+    void init(pid_t tid){
+        if(!enabled)return;
+        if(sess && bound_tid==tid)return;
+        if(sess && fn_close){fn_close(sess);sess=nullptr;}
+        if(!probed){
+            probed=true;
+            void *lib=dlopen("libandroid.so",RTLD_NOW);
+            if(lib){
+                fn_get_mgr=reinterpret_cast<decltype(fn_get_mgr)>(dlsym(lib,"APerformanceHint_getManager"));
+                fn_create=reinterpret_cast<decltype(fn_create)>(dlsym(lib,"APerformanceHint_createSession"));
+                fn_report=reinterpret_cast<decltype(fn_report)>(dlsym(lib,"APerformanceHint_reportActualWorkDuration"));
+                fn_update=reinterpret_cast<decltype(fn_update)>(dlsym(lib,"APerformanceHint_updateTargetWorkDuration"));
+                fn_close=reinterpret_cast<decltype(fn_close)>(dlsym(lib,"APerformanceHint_closeSession"));
+            }
+        }
+        if(!fn_get_mgr||!fn_create||!fn_report||!fn_update)return;
+        if(!mgr)mgr=fn_get_mgr();
+        if(!mgr)return;
+        int32_t tids[1]={int32_t(tid)};
+        cur_target_ns=16150000LL;burst=false;calm_streak=0;
+        sess=fn_create(mgr,tids,1,cur_target_ns);
+        bound_tid=tid;
+        vlog("NVN ADPF session=%p tid=%d target_ns=%lld",sess,int(tid),(long long)cur_target_ns);
+    }
+    void tick(){
+        if(!enabled)return;
+        pid_t tid=gettid();
+        if(!sess || bound_tid!=tid)init(tid);
+        if(!sess)return;
+        timespec tw{},tc{};
+        clock_gettime(CLOCK_MONOTONIC,&tw);
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID,&tc);
+        int64_t wall_ns=int64_t(tw.tv_sec)*1000000000LL+tw.tv_nsec;
+        int64_t cpu_ns=int64_t(tc.tv_sec)*1000000000LL+tc.tv_nsec;
+        if(last_wall_ns>0 && last_cpu_ns>0){
+            int64_t dwall=wall_ns-last_wall_ns;
+            int64_t dcpu=cpu_ns-last_cpu_ns;
+            if(dwall>2000000LL && dwall<100000000LL && dcpu>100000LL){
+                bool gameplay_heavy=(dwall>18500000LL && dwall<38000000LL) || dcpu>14500000LL;
+                bool heavy=(dwall>18200000LL || dcpu>14200000LL);
+                if(heavy){
+                    calm_streak=0;
+                    if(gameplay_heavy)++sd8g3_heavy_streak;
+                    if(!burst){burst=true;cur_target_ns=12500000LL;fn_update(sess,cur_target_ns);}
+                    if(sd8g3_sched_mode==2 && !sd8g3_burst_wide && pin_presents>180 && sd8g3_heavy_streak>=5 && g_topo.mid_all_mask){
+                        sd8g3_burst_wide=true;pin_mask=g_topo.mid_all_mask;set_tid_mask(0,pin_mask);
+                        vlog("NVN SoC burst widen -> mid_all=0x%x",pin_mask);
+                    }
+                    fn_report(sess,std::max<int64_t>(dcpu,std::min<int64_t>(dwall,25000000LL)));
+                }else{
+                    sd8g3_heavy_streak=0;
+                    if(dwall<=17500000LL && dcpu<=13800000LL)++calm_streak;else calm_streak=0;
+                    if(burst && calm_streak>=30){burst=false;cur_target_ns=16150000LL;fn_update(sess,cur_target_ns);}
+                    if(sd8g3_burst_wide && calm_streak>=60 && g_topo.mid_lo_mask){
+                        sd8g3_burst_wide=false;pin_mask=g_topo.mid_lo_mask;set_tid_mask(0,pin_mask);
+                        vlog("NVN SoC calm pack -> mid_lo=0x%x",pin_mask);
+                    }
+                    int64_t rep=std::clamp<int64_t>(dcpu,2000000LL,15800000LL);
+                    fn_report(sess,rep);
+                }
+            }
+        }
+        last_wall_ns=wall_ns;last_cpu_ns=cpu_ns;
+    }
+    void shutdown(){
+        if(sess && fn_close){fn_close(sess);sess=nullptr;}
+        bound_tid=0;last_wall_ns=0;last_cpu_ns=0;calm_streak=0;burst=false;
+    }
+} g_adpf;
+
 void pin_update(){
+    g_adpf.tick();
     if(!pin_mask)return;bool want=true;
     if(pin_ab>0){timespec ts;clock_gettime(CLOCK_MONOTONIC,&ts);want=((ts.tv_sec/pin_ab)&1)==0;}
-    bool changed=int(want)!=pin_state;if(!changed && ++pin_presents%120)return;
+    bool changed=int(want)!=pin_state;
+    bool due_sweep=(pin_presents%120)==0;
+    ++pin_presents;
+    if(!changed && !due_sweep)return;
     if(!pin_have_original){CPU_ZERO(&pin_original);if(sched_getaffinity(0,sizeof pin_original,&pin_original))for(int c=0;c<32;c++)CPU_SET(c,&pin_original);pin_have_original=true;}
     cpu_set_t set;CPU_ZERO(&set);if(want){for(int c=0;c<32;c++)if(pin_mask>>c&1)CPU_SET(c,&set);}else set=pin_original;
-    if(!changed){cpu_set_t cur;CPU_ZERO(&cur);if(!sched_getaffinity(0,sizeof cur,&cur) && CPU_EQUAL(&cur,&set))return;++pin_drifts;}
-    int r=sched_setaffinity(0,sizeof set,&set),err=r?errno:0;pin_state=want;if(r)++pin_failures;
-    // Refused while the app's cpuset lacks the cores (Android moves the app between cpusets, at start for one): the kernel
-    // keeps the request and applies it again when the cpuset allows, and the next check retries.
-    if(changed || pin_drifts<=4 || (r && pin_failures<=4))vlog("NVN pin tid=%d %s mask=%x result=%d errno=%d drifts=%u failures=%u",int(gettid()),want?"pinned":"released",want?pin_mask:0u,r,err,pin_drifts,pin_failures);
+    if(!changed){
+        cpu_set_t cur;CPU_ZERO(&cur);
+        if(sched_getaffinity(0,sizeof cur,&cur)!=0 || !CPU_EQUAL(&cur,&set)){
+            int r=sched_setaffinity(0,sizeof set,&set),err=r?errno:0;++pin_drifts;if(r)++pin_failures;
+            if(pin_drifts<=4 || (r && pin_failures<=4))vlog("NVN pin tid=%d pinned mask=%x result=%d errno=%d drifts=%u failures=%u",int(gettid()),pin_mask,r,err,pin_drifts,pin_failures);
+        }
+    }else{
+        int r=sched_setaffinity(0,sizeof set,&set),err=r?errno:0;pin_state=want;if(r)++pin_failures;
+        vlog("NVN pin tid=%d %s mask=%x result=%d errno=%d drifts=%u failures=%u",int(gettid()),want?"pinned":"released",want?pin_mask:0u,r,err,pin_drifts,pin_failures);
+    }
+    if(want && due_sweep)sd8g3_sweep_threads(gettid());
 }
 void log_message(void*,const char *text){vlog("%s",text);}
 [[noreturn]] void fatal(void*,const char *text){vlog("%s",text);__android_log_print(ANDROID_LOG_FATAL,"dm","%s",text);abort();}
@@ -181,6 +408,7 @@ void destroy_swap(){
 #endif
     destroy_present_semaphores();if(swapchain)vkDestroySwapchainKHR(device,swapchain,nullptr);swapchain=VK_NULL_HANDLE;images.clear();if(surface)vkDestroySurfaceKHR(instance,surface,nullptr);surface=VK_NULL_HANDLE;if(active)ANativeWindow_release(active);active=nullptr;}
 void cleanup_initialization(){
+    g_adpf.shutdown();
     if(queue)vkQueueWaitIdle(queue);
     if(device){if(fence)vkDestroyFence(device,fence,nullptr);if(acquired)vkDestroySemaphore(device,acquired,nullptr);if(command_pool)vkDestroyCommandPool(device,command_pool,nullptr);}
     fence=VK_NULL_HANDLE;acquired=VK_NULL_HANDLE;command_pool=VK_NULL_HANDLE;command=VK_NULL_HANDLE;
@@ -194,7 +422,7 @@ void cleanup_initialization(){
 // Frame-rate vote: without a vote from the app, Android (MIUI) runs this surface at 60 Hz although the panel and the system
 // setting allow 120. A 120 Hz vote keeps the 60 fps present pacing (nvn_pace_hz), but a frame that misses 16.7 ms stays on
 // screen for 25 ms instead of 33.3. Marker gfx-frame-rate = N (Hz; 0 = no vote).
-float frame_rate_vote=120;
+float frame_rate_vote=60;
 // 按游戏输出尺寸出图：窗口缓冲设成游戏输出的尺寸（2000×900），由显示硬件放大到屏幕，呈现端只做 1:1 拷贝，不再每帧清屏、
 // 用 GPU 按最近邻放大到 2712×1220。分辨率不变，最后一步放大从 GPU 移到显示控制器（滤波也更平滑）。标记 gfx-present-native = 0 关。
 // Present at the game's output size: the window's buffers take the game's output size (2000x900) and the display hardware
@@ -213,7 +441,8 @@ int create_surface(){
     if(frame_rate_vote>0){
         // 运行时查询API，系统拒绝投票不会中止Vulkan初始化。 | Resolve the API at runtime; a refused vote does not abort Vulkan initialization.
         static auto set_rate=[]{void *lib=dlopen("libnativewindow.so",RTLD_NOW);return reinterpret_cast<int32_t(*)(ANativeWindow*,float,int8_t)>(lib?dlsym(lib,"ANativeWindow_setFrameRate"):nullptr);}();
-        int fr=set_rate?set_rate(active,frame_rate_vote,ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT):-1;
+        int8_t compat=(frame_rate_vote>55.0f && frame_rate_vote<65.0f)?ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE:ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT;
+        int fr=set_rate?set_rate(active,frame_rate_vote,compat):-1;
         vlog("Frame rate vote %.0f Hz result=%d (marker gfx-frame-rate; display request, not FPS)",double(frame_rate_vote),fr);
     }
     VkAndroidSurfaceCreateInfoKHR ci{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};ci.window=active;
@@ -366,11 +595,17 @@ int present(void*,void*,VkImage source,VkFormat source_format,uint32_t width,uin
 #else
     if((dw!=w||dh!=h)&&(sp.optimalTilingFeatures&VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))filter=VK_FILTER_LINEAR;
 #endif
-    vkCmdBlitImage(cmd,source,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,images[index],VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&blit,filter);
+    if(dx==0 && dy==0 && dw==w && dh==h && dw==int(extent.width) && dh==int(extent.height) && source_format==swap_format){
+        VkImageCopy copy{};copy.srcSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};copy.dstSubresource=copy.srcSubresource;
+        copy.srcOffset={x,y,0};copy.dstOffset={0,0,0};copy.extent={uint32_t(w),uint32_t(h),1};
+        vkCmdCopyImage(cmd,source,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,images[index],VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&copy);
+    }else{
+        vkCmdBlitImage(cmd,source,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,images[index],VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&blit,filter);
+    }
     // 同队列后续写入必须等源图读取完成；即使下一次图像布局未改变也建立 WAR 执行依赖。
     // Order subsequent same-queue writes after the source read, including reuse without a layout change.
     VkMemoryBarrier source_read{VK_STRUCTURE_TYPE_MEMORY_BARRIER};source_read.srcAccessMask=VK_ACCESS_TRANSFER_READ_BIT;source_read.dstAccessMask=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;
-    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,1,&source_read,0,nullptr,0,nullptr);
+    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,0,1,&source_read,0,nullptr,0,nullptr);
     barrier.oldLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;barrier.newLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;barrier.dstAccessMask=0;vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,0,0,nullptr,0,nullptr,1,&barrier);
     if(stamp){vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,present_queries,f*2+1);present_stamped[f]=true;}
     if((r=vkEndCommandBuffer(cmd)))return r;VkPipelineStageFlags stage=VK_PIPELINE_STAGE_TRANSFER_BIT;VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};submit.waitSemaphoreCount=1;submit.pWaitSemaphores=&acq;submit.pWaitDstStageMask=&stage;submit.commandBufferCount=1;submit.pCommandBuffers=&cmd;submit.signalSemaphoreCount=1;submit.pSignalSemaphores=&finished[index];
@@ -423,8 +658,8 @@ extern "C" int dm_android_vk_initialize(const char *path,char *error,size_t byte
     std::lock_guard<std::mutex> render_lock(render_mutex);
     auto fail=[&](const char *what,VkResult r)->int{if(error&&bytes)snprintf(error,bytes,"%s: VkResult %d",what,int(r));if(!ready)cleanup_initialization();return int(r?r:VK_ERROR_INITIALIZATION_FAILED);};
     if(ready||!path||!*path)return fail("Initialization requires an external shader directory and an uninitialized renderer",VK_ERROR_INITIALIZATION_FAILED);
-    // 每次初始化从缺省的 120 Hz 重新读标记。 | Each initialization starts again from the 120 Hz default before the marker.
-    frame_rate_vote=120;
+    // Default 60 Hz panel lock for power efficiency (marker gfx-frame-rate still overrides, e.g. 120 or 0).
+    frame_rate_vote=60;
     {std::string dir=path;size_t cut=dir.find_last_of('/');if(FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-frame-rate").c_str(),"rb")){float v=0;frame_rate_vote=fscanf(m,"%f",&v)==1 && v>=0 && v<=240?v:0;fclose(m);}}
 
     VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="dm-android";ai.apiVersion=VK_API_VERSION_1_1;
@@ -484,9 +719,16 @@ extern "C" int dm_android_vk_initialize(const char *path,char *error,size_t byte
     VkSemaphoreCreateInfo sc{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};if((r=vkCreateSemaphore(device,&sc,nullptr,&acquired)))return fail("Acquire semaphore",r);VkFenceCreateInfo fc{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};if((r=vkCreateFence(device,&fc,nullptr,&fence)))return fail("Present fence",r);
     {std::string dir=path;size_t cut=dir.find_last_of('/');FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-present-overlap").c_str(),"rb");overlap=true;if(m){overlap=fgetc(m)!='0';fclose(m);}
      auto open_marker=[&](const char *name){return fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+name).c_str(),"rb");};
+     sd8g3_sched_mode=1;sd8g3_burst_wide=false;sd8g3_heavy_streak=0;
+     if(FILE *sm=open_marker("/gfx-sd8g3-sched")){if(fscanf(sm,"%d",&sd8g3_sched_mode)!=1)sd8g3_sched_mode=1;fclose(sm);}
+     else if(const char *e=getenv("DM_SD8G3_SCHED"))sd8g3_sched_mode=atoi(e);
+     g_adpf.enabled=true;
+     if(FILE *am=open_marker("/gfx-adpf")){g_adpf.enabled=fgetc(am)!=48;fclose(am);}
+     else if(const char *e=getenv("DM_ADPF"))g_adpf.enabled=atoi(e)!=0;
+     g_tid_prev.clear();g_sweep_last_ns=0;g_sweep_prev_little=-1;g_sweep_prev_mid=-1;
      pin_mask=fastest_cores();pin_ab=0;pin_state=-1;pin_have_original=false;pin_presents=pin_drifts=0;
      if(FILE *p=open_marker("/gfx-pin-cpu")){if(fscanf(p,"%x",&pin_mask)!=1)pin_mask=0;fclose(p);}
-     if(FILE *n=open_marker("/gfx-no-pin")){pin_mask=0;fclose(n);}
+     if(FILE *n=open_marker("/gfx-no-pin")){pin_mask=0;sd8g3_sched_mode=0;fclose(n);}
      if(FILE *t=open_marker("/gfx-ab-target")){char target[16]={0};if(fscanf(t,"%15s",target)==1 && !strcmp(target,"pin"))if(FILE *a=open_marker("/gfx-ab-toggle")){if(fscanf(a,"%d",&pin_ab)!=1)pin_ab=0;fclose(a);}fclose(t);}
      vlog("NVN pin mask=%x ab=%d (markers gfx-no-pin, gfx-pin-cpu, gfx-ab-target=pin)",pin_mask,pin_ab);
      if(FILE *b=open_marker("/gfx-membench")){fclose(b);membench();}}
