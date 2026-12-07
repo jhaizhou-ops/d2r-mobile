@@ -609,13 +609,38 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
         if (started) nativeTouch(0, new int[0], new float[0], new float[0]);
     }
 
+    private void lock60HzDisplay() {
+        try {
+            android.view.Display d = getDisplay();
+            if (d == null) return;
+            android.view.Display.Mode cur = d.getMode();
+            android.view.Display.Mode best = null;
+            float bestDiff = 999f;
+            for (android.view.Display.Mode m : d.getSupportedModes()) {
+                if (cur != null && (m.getPhysicalWidth() != cur.getPhysicalWidth() || m.getPhysicalHeight() != cur.getPhysicalHeight())) continue;
+                float hz = m.getRefreshRate();
+                if (hz >= 58f && hz <= 62f) {
+                    float diff = Math.abs(hz - 60f);
+                    if (diff < bestDiff) { bestDiff = diff; best = m; }
+                }
+            }
+            if (best != null) {
+                WindowManager.LayoutParams lp = getWindow().getAttributes();
+                if (lp.preferredDisplayModeId != best.getModeId()) {
+                    lp.preferredDisplayModeId = best.getModeId();
+                    lp.preferredRefreshRate = best.getRefreshRate();
+                    getWindow().setAttributes(lp);
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
     private void updateRefresh() {
         if (libraryLoaded) nativeRefresh(view.getDisplay() == null ? 0 : view.getDisplay().getRefreshRate());
     }
     @Override public void onDisplayAdded(int id) { updateRefresh(); }
     @Override public void onDisplayRemoved(int id) { updateRefresh(); }
     @Override public void onDisplayChanged(int id) { updateRefresh(); }
-    @Override protected void onResume() { super.onResume(); resumed = true; immersive(); startHost(); updateRefresh(); if (started) { nativeFocus(3); if (touchOverlay != null && bootFailure == 0) applyPadMode(PadInput.isPadMode()); if (camSensor != null) camSensor.start(nativeCamSensor()); if (camButtons != null) camButtons.start(); if (camThreats != null) camThreats.start(); } }
+    @Override protected void onResume() { super.onResume(); resumed = true; immersive(); lock60HzDisplay(); startHost(); updateRefresh(); if (started) { nativeFocus(3); if (touchOverlay != null && bootFailure == 0) applyPadMode(PadInput.isPadMode()); if (camSensor != null) camSensor.start(nativeCamSensor()); if (camButtons != null) camButtons.start(); if (camThreats != null) camThreats.start(); } }
     @Override protected void onPause() { resumed = false; if (camSensor != null) camSensor.stop(); if (camButtons != null) camButtons.stop(); if (camThreats != null) camThreats.stop(); if (inputDialog != null) inputDialog.dismiss(); releaseTouches(); PadInput.reset(); if (touchOverlay != null) touchOverlay.setInputEnabled(false); if (started) nativeFocus(0); super.onPause(); }
     @Override protected void onStart() { super.onStart(); if (started) nativeFocus(2); }
     @Override protected void onStop() { if (started) nativeFocus(1); com.xiaoboluo.d2r.widget.HeroWidgetProvider.requestUpdate(this); super.onStop(); }
