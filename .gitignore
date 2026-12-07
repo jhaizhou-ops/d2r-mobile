@@ -22,6 +22,10 @@ dm/android/.cxx/
 *.jks
 *.p12
 *.pfx
+*.[kK][eE][yY][sS]
+*.[nN][sS][pP]
+*.[xX][cC][iI]
 /private/
 /artifacts/
+/.d2r-installer-work/
 dm/android/local.env

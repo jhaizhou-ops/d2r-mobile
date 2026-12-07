@@ -91,6 +91,7 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
     private TouchOverlay touchOverlay;
     private boolean started;
     private boolean importing, savesTransferred;
+    private File privateBundle;
     private boolean libraryLoaded;
     private boolean resumed;
     private boolean sharingLog;
@@ -310,10 +311,10 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
     // 存档导出 / 导入（SaveTransfer）：游戏文件夹里放了 export 记号或 save-import 文件夹时，在原生库加载之前、每个进程做一次，结果用一条提示告诉玩家
     // Save export / import (SaveTransfer): with an export marker or a save-import folder in the game folder, done once per process before the native
     // library loads, and the result is told to the player in a toast
-    private void transferSaves(File game) {
+    private void transferSaves(File game, String displayRoot) {
         String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
         for (SaveTransfer.Result r : SaveTransfer.run(game, new File(getFilesDir(), "save"), stamp)) {
-            String where = r.path == null ? null : "Download/S2X/D2R Mobile/" + r.path;
+            String where = r.path == null ? null : displayRoot + "/" + r.path;
             String text = switch (r.kind) {
                 case SaveTransfer.EXPORTED -> getString(R.string.dmAndroidSaveExported, where);
                 case SaveTransfer.EXPORT_EMPTY -> getString(R.string.dmAndroidSaveExportEmpty);
@@ -330,17 +331,62 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
         }
     }
 
+    private boolean ensurePrivateBundle(File ext) {
+        if (privateBundle != null) return true;
+        if (importing) return false;
+        importing = true;
+        TextView t = new TextView(this);
+        t.setTextSize(20); t.setPadding(64, 64, 64, 64); t.setText(getString(R.string.dmAndroidImporting, 0));
+        setContentView(t);
+        new Thread(() -> {
+            File result = null;
+            String error = null;
+            try {
+                int[] shown = {-1};
+                result = PrivateBundle.prepare(new File(ext, "d2r-data.zip"), ext, BuildConfig.DM_PRODUCT, percent -> {
+                    if (percent != shown[0]) {
+                        shown[0] = percent;
+                        runOnUiThread(() -> t.setText(getString(R.string.dmAndroidImporting, percent)));
+                    }
+                });
+            } catch (IOException e) { error = e.getMessage() == null ? e.toString() : e.getMessage(); }
+            File prepared = result;
+            String failure = error;
+            runOnUiThread(() -> {
+                importing = false;
+                if (failure != null) showStartError(getString(R.string.dmAndroidImportFailed, failure));
+                else { privateBundle = prepared; startHost(); }
+            });
+        }, "dm-private-bundle").start();
+        return false;
+    }
+
     private void startHost() {
         if (bootFailure != 0) { showBootFailure(); return; }
-        if (started || importing || !resumed || !ensureFileAccess()) return;
+        if (started || importing || !resumed) return;
+        File ext = getExternalFilesDir(null);
+        if (ext == null) { showStartError(getString(R.string.dmAndroidStorage)); return; }
+        File archive = new File(ext, "d2r-data.zip");
+        boolean packaged = archive.exists();
+        if (packaged && !ensurePrivateBundle(ext)) return;
+        if (!packaged && !ensureFileAccess()) return;
         File downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-        if (!libraryLoaded && !savesTransferred) { savesTransferred = true; transferSaves(new File(downloads, "S2X/D2R Mobile")); }
-        if (!libraryLoaded && !ensureImported(new File(downloads, "S2X/D2R Mobile/android"))) return;
+        if (!libraryLoaded && !savesTransferred) {
+            savesTransferred = true;
+            transferSaves(packaged ? ext : new File(downloads, "S2X/D2R Mobile"),
+                packaged ? "Android/data/" + getPackageName() + "/files" : "Download/S2X/D2R Mobile");
+        }
+        File importSource = packaged ? new File(privateBundle, "android") : new File(downloads, "S2X/D2R Mobile/android");
+        if (!libraryLoaded && !ensureImported(importSource)) return;
         if (gameFrame.getParent() == null) setContentView(gameFrame);
         if (!libraryLoaded) {
+            if (new File(ext, "fixed-900p").isFile()) {
+                try { Os.setenv("DM_ANDROID_FIXED_900", "1", true); }
+                catch (ErrnoException e) { showStartError(getString(R.string.dmAndroidStorage)); return; }
+            }
             // 与 jni_android.c 选运行目录同一条规则：内部目录有主程序就用内部目录，否则用外部私有目录
             // Same rule as jni_android.c's choice of runtime directory: internal storage when it has the main module, otherwise external private storage
-            File ext = getExternalFilesDir(null), internal = new File(getFilesDir(), "dm");
+            File internal = new File(getFilesDir(), "dm");
             File runtime = new File(internal, "out/main.patched.bin").canRead() || ext == null ? internal : new File(ext, "dm");
             try { Os.setenv("DM_DERIVED", new File(runtime, "derived.tsv").getAbsolutePath(), true); } catch (ErrnoException e) { showStartError(getString(R.string.dmAndroidStorage)); return; }
             try { System.loadLibrary("dm"); libraryLoaded = true; }
@@ -365,8 +411,6 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
             touchOverlay.requestApplyInsets();
         }
         if (!view.getHolder().getSurface().isValid() || view.getWidth() <= 0 || view.getHeight() <= 0) return;
-        File ext = getExternalFilesDir(null);
-        if (ext == null) { showStartError(getString(R.string.dmAndroidStorage)); return; }
         nativeSurface(view.getHolder().getSurface(), view.getWidth(), view.getHeight());
         updateRefresh();
         // 资源目录缺省 Download/S2X/D2R Mobile/data；没有这个目录、而早先的 Download/data 在时沿用早先的位置，已装好的手机不必搬数据。
@@ -374,8 +418,9 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
         // The resource directory defaults to Download/S2X/D2R Mobile/data; when that directory does not exist but the earlier
         // Download/data does, the earlier one is kept, so existing installs need not move their data. The test is the directory,
         // not .build.config: the imported overlay can provide that file, and then the resource directory has none.
-        File data = new File(downloads, "S2X/D2R Mobile/data"), earlier = new File(downloads, "data");
-        if (!data.isDirectory() && earlier.isDirectory()) data = earlier;
+        File data = packaged ? new File(privateBundle, "data") : new File(downloads, "S2X/D2R Mobile/data");
+        File earlier = new File(downloads, "data");
+        if (!packaged && !data.isDirectory() && earlier.isDirectory()) data = earlier;
         String src = data.getAbsolutePath();
         int result = nativeStart(getFilesDir().getAbsolutePath(), ext.getAbsolutePath(), src, Locale.getDefault().toLanguageTag());
         if (result < 0) {
@@ -610,7 +655,10 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
     }
 
     private void updateRefresh() {
-        if (libraryLoaded) nativeRefresh(view.getDisplay() == null ? 0 : view.getDisplay().getRefreshRate());
+        if (libraryLoaded) {
+            if (view.getDisplay() == null) android.util.Log.w("dm", "Display unavailable; FPS default uses 60 Hz until refresh is known");
+            nativeRefresh(view.getDisplay() == null ? 0 : view.getDisplay().getRefreshRate());
+        }
     }
     @Override public void onDisplayAdded(int id) { updateRefresh(); }
     @Override public void onDisplayRemoved(int id) { updateRefresh(); }

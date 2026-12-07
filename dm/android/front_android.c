@@ -2,18 +2,12 @@
 // 两种形态：
 //   命令行（adb shell 直接跑 dmhost，开发验证用）：没有窗口，front_run 在当前线程直接跑客体，front_metal_layer 为 NULL（图形层走无窗口路径）。
 //   App（Java 外壳经 JNI 交来 ANativeWindow，见 jni_android.c）：客体在独立线程跑，front_metal_layer 返回 ANativeWindow*（图形层出图的目标面）。
-// 真全屏（同 front_ios.m、front_ohos.c）：屏幕比 16:9 窄（折叠屏内屏、4:3 平板）时局内按屏幕比例出图、3D 铺满整屏，界面由宿主按 16:9
-// 摆好并贴底（dm_uiscreen.c），图形层把界面那一趟绘制下移（xbg_set_ui_rect_fn）；前端各页与读取画面仍是 16:9 居中留边。
-// 出图尺寸分两段：启动那一次给「窗口纹理上限」（游戏只接受不超过它的新值），之后给当前值；窗口尺寸变了（展开 / 折叠）重算并推 31 让游戏重读。
+// 默认按设备比例出图；可选的固定 900p 配置保持 16:9 留边。
 // Android front end (the Android implementation of front.h, counterpart of Mac's front_mac.m and iOS's front_ios.m).
 // Two forms:
 //   Command line (dmhost run directly from adb shell, for development checks): no window, front_run runs the guest directly on the current thread, front_metal_layer is NULL (the graphics layer takes the no-window path).
 //   App (the Java shell hands over an ANativeWindow through JNI, see jni_android.c): the guest runs on its own thread, front_metal_layer returns the ANativeWindow* (the surface the graphics layer presents to).
-// True fullscreen (as front_ios.m and front_ohos.c): on screens narrower than 16:9 (foldable inner panels, 4:3 tablets) the picture in a run is output at
-// the screen's aspect with the 3D filling the screen, and the host lays the UI out at 16:9 anchored to the bottom (dm_uiscreen.c), with the graphics layer
-// shifting the UI draw pass down (xbg_set_ui_rect_fn); front-end pages and the loading screen stay 16:9 centered with margins.
-// The output size comes in two stages: the first read reports the "window texture cap" (the game only accepts new values at or below it), later reads report
-// the current value; when the window changes size (unfold / fold) it is recomputed and notification 31 tells the game to reread.
+// By default output follows the device aspect; an optional fixed-900p profile keeps 16:9 letterboxing.
 #include "../host/dm.h"
 #include "../host/front.h"
 #include "../host/dm_input.h"
@@ -44,6 +38,10 @@ static double landscape_aspect(void) {
     int w = atomic_load(&g_screen_w), h = atomic_load(&g_screen_h);
     if (w <= 0 || h <= 0) return 0;
     return w > h ? (double)w / h : (double)h / w;   // 横屏比例（窗口首次报尺寸时可能还是竖屏）| landscape aspect (the first reported size may still be portrait)
+}
+static int fixed_900p(void) {
+    const char *e = getenv("DM_ANDROID_FIXED_900");
+    return e && *e == '1';
 }
 int front_android_full(void) { return atomic_load(&g_full); }
 int front_android_window_size(int *w, int *h) {
@@ -116,10 +114,10 @@ static void cap_init(void) {
     pthread_mutex_unlock(&g_cap_mutex);
     update_res(0);
 }
-// 当前出图尺寸：真全屏 = 屏幕比例（短边 full_short_side）；不开真全屏 = 原规则（主机档 900 高，宽屏按屏幕比例放宽）。
+// 当前出图尺寸：真全屏按屏幕比例；固定配置按 900p；否则按原规则。
 // 不超过启动上限（游戏只接受不超过它的新值）：展开 / 折叠换了更大的屏幕时等比缩进上限里，仍然铺满。
-// Current output size: with true fullscreen the screen aspect (short side from full_short_side); without it the old rule (900 tall in docked mode, widened
-// to the screen aspect on wide screens). Never above the startup cap (the game only accepts values at or below it): when a larger screen appears after
+// Current output size: screen aspect in true fullscreen, fixed 900p in the profile, otherwise the original rule.
+// Never above the startup cap (the game only accepts values at or below it): when a larger screen appears after
 // unfolding, scale down into the cap -- the picture still fills.
 static void update_res(int notify) {
     int w = atomic_load(&g_screen_w), h = atomic_load(&g_screen_h);
@@ -127,8 +125,9 @@ static void update_res(int notify) {
     if (w <= 0 || h <= 0 || a <= 0) return;
     unsigned rw, rh;
     if (atomic_load(&g_full)) { rh = full_short_side(w > h ? h : w); rw = (unsigned)(llround((double)rh * a / 8) * 8); }
+    else if (fixed_900p()) { uint64_t res = front_game_res(1); rw = (unsigned)res; rh = (unsigned)(res >> 32); }
     else if (a > 16.0 / 9 + 0.01) { rh = 900; rw = (unsigned)(llround((double)rh * a / 8) * 8); }
-    else { rw = 1600; rh = 900; }   // 窄屏且真全屏关着：原版 16:9 留边 | narrow screen with true fullscreen off: the original 16:9 with margins
+    else { rw = 1600; rh = 900; }
     if (rw > 4096) { rw = 4096; rh = (unsigned)(llround(4096 / a / 2) * 2); }
     uint64_t cap = atomic_load(&g_startup);
     if (cap) {
@@ -148,8 +147,8 @@ static void decide_full(void) {
     int exp = 0;
     double a = landscape_aspect();
     if (a <= 0 || !atomic_compare_exchange_strong(&g_decided, &exp, 1)) return;
-    const char *e = getenv("DM_ANDROID_FULL");   // DM_ANDROID_FULL=0 关掉（退回全程 16:9 留边，同 iOS 的 DM_IPAD_FULL=0）
-    enable_full((!e || *e != '0') && a < 16.0 / 9 - 0.01);
+    const char *e = getenv("DM_ANDROID_FULL");
+    enable_full(!fixed_900p() && (!e || *e != '0') && a < 16.0 / 9 - 0.01);
     if (atomic_load(&g_full)) cap_init();
 }
 void front_android_set_window(void *win, int w, int h) {
@@ -158,11 +157,9 @@ void front_android_set_window(void *win, int w, int h) {
     if (w <= 0 || h <= 0) return;                       // 收回画面：保留上次尺寸，等新面 | surface taken back: keep the last size, wait for the new surface
     if (!atomic_load(&g_decided)) { decide_full(); if (!atomic_load(&g_decided)) return; }
     if (w == ow && h == oh) return;                     // 尺寸没变：普通启动 / 同一块屏 | same size: ordinary start / same panel
-    // 展开 / 折叠换了屏幕：真全屏开关跟着比例翻转，出图尺寸重算并推 31 让游戏重读
-    // Unfolding / folding changed the screen: the fullscreen switch follows the aspect, and the output size is recomputed and pushed to the game with 31
     double a = landscape_aspect();
     const char *e = getenv("DM_ANDROID_FULL");
-    enable_full((!e || *e != '0') && a < 16.0 / 9 - 0.01);
+    enable_full(!fixed_900p() && (!e || *e != '0') && a < 16.0 / 9 - 0.01);
     if (atomic_load(&g_full)) cap_init();
     update_res(1);
 }
@@ -226,23 +223,16 @@ void front_android_view_rect(int win_w, int win_h, int out[4]) {
     out[0] = (win_w - w) / 2; out[1] = (win_h - h) / 2; out[2] = w; out[3] = h;
 }
 
-// 游戏输出分辨率：DM_GAME_RES 钉住；真全屏时 = 屏幕比例（启动那一次给上限，之后给当前值，见文件头）；否则原规则：有屏幕尺寸时按同高度
-// 放宽到屏幕比例（与 Mac 真全屏、iOS 同一规则，宽 ≤ 4096、8 对齐），否则原版 16:9。
-// Game output resolution: pinned by DM_GAME_RES; with true fullscreen the screen aspect (the cap at startup, the current value afterwards, see the file
-// header); otherwise the old rule: with a known screen size, widen at the same height to the screen aspect (the same rule as Mac true full screen and iOS,
-// width <= 4096, aligned to 8), otherwise the original 16:9.
+// 固定配置两种模式都用 900p；否则沿用原有设备比例规则。DM_GAME_RES 可覆盖。
+// The fixed profile uses 900p in both modes; otherwise retain device-aspect behavior. DM_GAME_RES overrides either.
 uint64_t front_game_res(int docked) {
     unsigned w, h; const char *e = getenv("DM_GAME_RES");
     if (e && sscanf(e, "%ux%u", &w, &h) == 2) return docked ? (uint64_t)h << 32 | w : (uint64_t)(h * 4 / 5) << 32 | (w * 4 / 5 + 3) / 4 * 4;
+    if (fixed_900p()) return 900ull << 32 | 1600;
     decide_full();
     double a = landscape_aspect();
-    if (a <= 0) return docked ? 900ull << 32 | 1600 : 720ull << 32 | 1280;   // 还没有窗口尺寸：原版 16:9 | no window size yet: the original 16:9
+    if (a <= 0) return docked ? 900ull << 32 | 1600 : 720ull << 32 | 1280;
     if (docked) {
-        // 第一次报出去的值就是游戏窗口纹理上限（它只接受不超过启动尺寸的新值）：所以启动时哪怕没开真全屏也要记下来，
-        // 之后展开 / 折叠换了屏幕（比例翻转、屏幕变大）才有一套上限可以按比例缩进去，画面仍然铺满。
-        // The first value reported is the game's window texture cap (it only accepts new values at or below the startup size): record it even
-        // when true fullscreen is off at startup, so that unfolding / folding later (aspect flips, screen grows) has a cap to scale into and
-        // the picture still fills.
         uint64_t v;
         if (atomic_load(&g_full)) {
             v = dm_uiscreen_res_live() ? atomic_load(&g_res_now) : 0;
@@ -250,9 +240,6 @@ uint64_t front_game_res(int docked) {
         } else if (a <= 16.0 / 9 + 0.01) v = 900ull << 32 | 1600;
         else { unsigned bw = (unsigned)(llround(900.0 * a / 8) * 8); if (bw > 4096) bw = 4096; v = 900ull << 32 | bw; }
         if (v) { uint64_t exp = 0; atomic_compare_exchange_strong(&g_startup, &exp, v); }
-        // 一次总结日志：判定发生在画面就绪时（日志通路还没起来，那几行丢了），这里补一行，玩家 logcat 里能核「真全屏开没开、出图多少」。
-        // One summary line: the decision happens when the surface is ready (before the log path exists, so those lines are lost); this line lets a
-        // player's logcat show whether true fullscreen is on and what the output size is.
         static int seen;
         if (!seen) {
             seen = 1;
@@ -264,8 +251,6 @@ uint64_t front_game_res(int docked) {
         }
         return v;
     }
-    // 掌机档 720：真全屏按屏幕比例，宽屏同高度放宽，其余原版 16:9
-    // Handheld profile 720: the screen aspect under true fullscreen, widened at the same height on wide screens, otherwise the original 16:9
     if (a <= 16.0 / 9 + 0.01 && !atomic_load(&g_full)) return 720ull << 32 | 1280;
     unsigned bw = (unsigned)(llround(720.0 * a / 8) * 8); if (bw > 4096) bw = 4096;
     return 720ull << 32 | bw;

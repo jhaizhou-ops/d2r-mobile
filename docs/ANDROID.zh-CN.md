@@ -4,6 +4,27 @@
 
 English: [ANDROID.md](ANDROID.md)
 
+## USB 安装器（实验性）
+
+仓库提供两个 Python 入口，供已授权的 USB 安卓设备使用。在包含自己基础版和更新版 `.nsp` 或 `.xci` 及 `prod.keys` 的文件夹运行，或显式指定路径：
+
+```
+python3 /path/to/repository/install-android-source.py --keys /path/to/prod.keys --packages /path/to/base.nsp /path/to/update.nsp
+python3 /path/to/repository/install-android-release.py --keys /path/to/prod.keys --packages /path/to/base.nsp /path/to/update.nsp
+```
+
+Windows 上用 `py -3` 替代 `python3`。源码命令需要 Git 工作树，将当前文件构建为本地调试签名 APK。发布版命令每次选择一次最新稳定官方版本，并按 GitHub 的 SHA-256 资源摘要校验 APK 和壳 zip；`--apk` 和 `--shell` 可指定本地匹配文件。发布页附带的安装器包则使用内附源码，并固定发布 ID、标签、源码提交及资源摘要。
+
+脚本需要 Python 3.11 或更新版本。确认后，它可以下载固定 SHA-256 的安卓 Platform Tools 和 Gradle、按固定提交构建 hactool、必要时下载固定 SHA-512 的 .NET 10 SDK、在本次运行的虚拟环境中安装固定版本 Python 包，并通过已有的安卓 SDK 管理器安装缺少的 SDK 组件。构建 hactool 需要 Git、make 和 GCC。Vulkan 着色器工具、JDK、安卓 SDK 命令行工具以及没有匹配预编壳工具时所需的 clang 目前须另行安装。需要其他 .NET SDK 版本的发布版也须另行安装对应版本。源码构建须设置 `ANDROID_HOME` 并将工具加入 `PATH`；`--adb`、`--hactool`、`--gradle` 和 `--shell` 可指定工具或文件。工具会检查，但不是所有外部指定的二进制都固定版本，因此不保证构建逐字节相同。
+
+安装器检查设备授权、安卓版本、ABI、报告的 Vulkan 版本，以及主机和设备的估算空闲空间。估算较保守，但不能覆盖并发写入或所有文件系统。已有 `Download/S2X/D2R Mobile` 文件夹绝不会被覆盖：使用前请自行移动或备份。脚本不会卸载 App 或清除存档；签名密钥不同时安卓可能拒绝更新。传输后会校验文件哈希，但手机仍须授权 USB 和 App 的所有文件访问权限。打开 App 并等待导入后，再确认清理设备上的导入包。
+
+每次运行在当前目录 `.d2r-installer-work` 下创建新目录（`--workdir` 可修改父目录）。删除运行文件前会询问，包括失败时；临时密钥副本在提取后立即删除。本地生成的调试签名密钥保留在 `~/.d2r-mobile/android`，以便以后更新时保留存档。Windows、Linux 及不间断的完整安装流程尚未验证；macOS 源码构建、导入包生成及 Flip 2 USB 部署已测试，传输因 USB 断连而需要重试，并已在设备上确认首次导入。
+
+非官方本地测试包可以含调试签名 APK、匹配的源码快照、上游壳工具和 `install-android-bundle.py`。该入口使用内附 APK，不选择官方发布版。清单可检查文件意外变化，但不能认证发布者；测试者仍需自备游戏包和密钥。测试包不是官方发布物，也不能覆盖不同密钥签名的 APK。测试包打包工具需要 Git 工作树，且拒绝源码快照中未被该工作树跟踪的文件。
+
+发布维护者：`.github/workflows/android-installer-release.yml` 在稳定版发布时打包标签对应的已跟踪源码，并上传 `D2RMobile-android-installer.zip`。必须先附上匹配的 APK 和壳 zip；若工作流运行时尚未提供，请附上后重跑。重跑接受完全相同的已有安装包，但拒绝替换不同的资源。
+
 **先看现状：**
 
 | 这一步 | 现状 |

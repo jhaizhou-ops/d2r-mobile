@@ -49,6 +49,73 @@ code in `pack_info.txt` must equal the one built into the App); otherwise the Ap
 says so. After the import you can delete the `android` folder on the phone. The
 import pack contains game content; keep it to yourself.
 
+### Retroid private sideload profile
+
+To opt into the fixed-output profile, create an empty `fixed-900p` file in
+`Android/data/<package>/files/` before starting the app. It keeps output and UI
+at 1600x900; without it, the existing device-aspect and fullscreen behavior
+remains unchanged. The existing Custom
+page controls 3D resolution: smoothness-first adapts between 60% and the selected
+maximum; quality-first holds the selected value. Sharp permits the full
+900p-to-540p range, balanced limits the maximum to 85%, and power saver fixes it
+at 60%. The FPS cap row selects 30, 40, 60, or 120 fps. The 120 option is shown
+only while the active display runs at approximately 120 Hz or higher. Without a
+saved FPS preference, the default is the highest available target at or below
+the active refresh rate; it follows mode changes until settings are saved.
+Existing preferences are preserved. If the active refresh drops below 120 Hz,
+a saved 120 target temporarily uses 60 until 120 Hz returns. Existing 30/60
+power-saver preferences are migrated; on rollback, 40 and 120 fall back to 60. The cap is a target,
+not a guarantee. Android uses FIFO V-Sync and requests a 120 Hz display mode by
+default (the `gfx-frame-rate` marker can override this request). The actual mode
+is chosen by Android; at 60 Hz a 40 fps target has uneven 16.7/33.3 ms display
+intervals. Existing saved settings take precedence.
+The 120 fps target also requires a sufficiently fast device; a reported
+supported 120 Hz mode does not guarantee Android will activate it.
+The Android controller reacts to average frame cadence over roughly 350 ms and
+recent GPU timing. It estimates a target scale from the GPU frame-time budget
+and moves directly to a supported 5-percentage-point level, avoiding intermediate
+render-target rebuilds. It aims to respond within half a second of sustained
+GPU pressure; quality recovery requires roughly 1-2 seconds of clean cadence and
+estimated GPU headroom, with increases limited to 10 points at a time. Decisions
+wait for each resize to be applied and for fresh GPU samples, so resize stutters
+are not mistaken for new overload. Actual response is limited by frame delivery,
+telemetry and main-thread scheduling. It avoids lowering resolution when the GPU
+has ample headroom; CPU or loading bottlenecks may therefore remain below the cap.
+It also adapts the 3D character-selection scene, but pauses during loading.
+Missing GPU timings use a conservative one-step cadence fallback and cannot
+predict the cost of the next quality level.
+
+For private offline use, create a ZIP64 bundle from the owned resource directory
+and the matching generated Android import pack. Matching `.data.holes` tables,
+when present, are included alongside their resource archives:
+
+```sh
+python3 dm/tools/d2rm_private_bundle.py --data /path/to/Update/RomFS/data \
+  --runtime /path/to/android --product "$(cat dm/PRODUCT)" \
+  --output /private/path/d2r-data.zip
+python3 dm/android/tools/deploy_private_bundle.py --adb /path/to/adb \
+  --aapt /path/to/build-tools/aapt --serial DEVICE_SERIAL \
+  --package com.xiaoboluo.d2r.adaptive --apk /path/to/app-debug.apk \
+  --bundle /private/path/d2r-data.zip
+```
+
+The APK must have the specified application ID and compatible signing key.
+The installer refuses to overwrite an existing bundle, hashes the USB transfer,
+and launches the app. Before native startup the app verifies the product, paths,
+sizes and per-file hashes, stages into app-specific storage, and imports the
+runtime files. Relaunch revalidates staged hashes without re-extracting. It
+requires enough space for the archive, extracted files, import copy and a safety
+margin. The bundle contains owned game content: keep it private. Do not include
+keys, saves or signing material, and keep independent backups because Android can
+delete app-specific files on uninstall. This ZIP64 bundle is a private sideload
+format, not a Google Play expansion file. The legacy shared-folder import
+remains available when no bundle is present.
+For bundled installs, the existing `export` and `save-import` markers go in
+`Android/data/<package>/files/` instead of the legacy shared game folder.
+
+The current app uses Android's system Vulkan driver and has no custom-driver
+loader. A Turnip archive cannot be selected by this profile.
+
 ## Build locally
 
 The current configuration uses JDK 17 or newer, Gradle 9.8.1, Android SDK 36,
@@ -56,6 +123,16 @@ NDK 29.0.14206865, CMake 3.31.6, and Python 3. ARM64 devices must support Androi
 12/API 31 or newer and Vulkan 1.1 with the required device features. These are build/manifest requirements, not a
 claim that all matching devices have been tested. The first target is vivo X200
 Ultra (Android 16/API 36, Adreno 830).
+
+For an isolated debug shell APK build, `python3 dm/android/tools/shell_apk.py
+<RomFS directory> <workspace>` copies the current Git working-tree files to a
+new directory in the workspace, generates the shell tables there, and builds
+with Gradle. It requires Python 3.10 or later and the Android build tools above;
+set `JAVA_HOME` and `ANDROID_HOME` and put Gradle on `PATH` (or use `--gradle`).
+Pass `--offline` to prevent Gradle dependency downloads. Build files and
+game-derived data remain in the new workspace directory. This is a build helper,
+not an installer; it does not transfer files to a device. Native Windows and
+Linux execution of this helper has not yet been verified.
 
 Vulkan compatibility is selected from actual format features, not the Android version. Startup logs `format_feature_flags2` and `depth16_as_d24`; D16 is widened only when D16 lacks linear filtering and X8_D24 has all required uses. A Vulkan 1.1 version number alone does not establish compatibility. vivo should log `1 / 0`; the Redmi K50 Ultra (Adreno 730, Vulkan 1.1) logs `0 / 1` and runs this path.
 

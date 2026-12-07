@@ -58,20 +58,32 @@ for voice in (False, True):
     keys = re.findall(r'"([a-z_0-9]+)"', re.search(r'k_keys\[\].*?=\s*\{(.*?)\}', host, re.S)[1])
     assert keys == [key for key, _ in layout._CUSTOM_ALL], (voice, keys)
     assert ('voice' in keys) == voice
-    defaults = [int(x) for x in re.search(r'k_def\[NK\].*?=\s*\{(.*?)\}', host, re.S)[1].split(',')]
+    tokens = re.search(r'k_def\[NK\].*?=\s*\{(.*?)\}', host, re.S)[1].split(',')
+    defaults = [1 if x.strip() == 'SCALE3D_DEFAULT' else 0 if x.strip() == 'FPS_DEFAULT' else int(x) for x in tokens]
     assert len(defaults) == len(keys) and defaults[keys.index('touch_swap_above')] == 0
     assert defaults[keys.index('bright')] == 2
     assert defaults[keys.index('scale3d')] == 1
+    assert re.search(r'#if defined\(__ANDROID__\)\n#define SCALE3D_DEFAULT 2\n#define FPS_DEFAULT 2\n#else\n#define SCALE3D_DEFAULT 1\n#define FPS_DEFAULT 0', host_src)
 os.environ.pop('MOVIE_FFMPEG'); layout = importlib.reload(layout)
 # 安卓导入包（DM_OVERLAY_NO_ICLOUD=1）：没有 iCloud 那一行，下一行顶到它原来的位置；键表照旧含 icloud（与宿主同序）
 # Android import pack (DM_OVERLAY_NO_ICLOUD=1): no iCloud row, the next row moves up to its place; the key list still contains icloud (same order as the host)
 all_keys = [k for k, _ in layout._CUSTOM_ALL]; y_icloud = layout._CUSTOM_Y[all_keys.index('icloud')]
 os.environ['DM_OVERLAY_NO_ICLOUD'] = '1'; layout = importlib.reload(layout)
 out, _ = layout._custom_page('"name": "VideoOptionsPanel", "name": "OptionsTable"')
+nodes.clear()
+walk(json.loads(re.sub(r',\s*([}\]])', r'\1', out)))
 assert 'TouchCustom_icloud' not in out and 'dmCustomIcloud' not in out
 assert re.search(r'"name": "TouchCustom_pot_pick_Text", "fields": \{ "rect": \{ "x": 0, "y": %d,' % y_icloud, out)
 assert [k for k, _ in layout._CUSTOM_ALL] == all_keys
 assert 'TouchCustom_scale3d_full' in out
+for name in ('TouchCustom_eco_fps', 'TouchCustom_eco_fps_40', 'TouchCustom_eco_fps_60', 'TouchCustom_eco_fps_120'):
+    assert '"name": "' + name + '"' in out
+    assert '"onClickMessage": "PanelManager:ClosePanel:' + name + '"' in out
+    box = nodes[name]['fields']['rect']
+    label = nodes[name + '_Label']['fields']['rect']
+    assert box['x'] + box['width'] <= label['x']
+    assert label['x'] + label['width'] <= 1420
+assert '@dmCustomFpsCap' in out
 os.environ.pop('DM_OVERLAY_NO_ICLOUD'); layout = importlib.reload(layout)
 assert 'TouchCustom_icloud' in layout._custom_page('"name": "VideoOptionsPanel", "name": "OptionsTable"')[0]
 # Mac App（DM_OVERLAY_MAC）：没有 3D 清晰度那一行，iCloud 行还在；键表不变

@@ -77,8 +77,9 @@ dmCustomGemPick	符文与宝石自动拾取（直接进高级仓库）	Auto-stas
 dmCustomStoreBtn	背包「存放」按钮	Inventory Deposit button	Botón Depositar en inventario		Botão Depositar no inventário	Кнопка «Внести» в инвентаре	가방 '보관' 버튼	自定义页开关
 dmCustomBossPct	敌人血条百分比	Enemy health percentage	Porcentaje de vida enemiga		Porcentagem de vida do inimigo	Процент здоровья врага	적 체력 퍼센트	自定义页开关（dm_cursor.c ui_boss_pct_pump，#237）
 dmCustomEcoFps	省电模式（30 帧）	Power saver (30 fps)	Modo ahorro (30 fps)		Economia de energia (30 fps)	Экономия (30 fps)	절전 모드 (30 fps)	自定义页开关
+dmCustomFpsCap	帧率上限	FPS cap	Límite FPS		Limite FPS	Лимит FPS	FPS 제한	安卓帧率上限
 dmCustomQ3dSmooth	流畅优先	Smoothness first	Fluidez primero		Priorizar fluidez	Плавность важнее	부드러움 우선	自定义页「3D 画质」单选的第一项（缺省；dm_custom.c 键 q3d=0）
-dmCustomQ3dSmoothHint	掉帧时自动降低 3D 画面清晰度	Lowers 3D resolution when frames drop	Baja la resolución 3D si caen los fotogramas		Reduz a resolução 3D quando os quadros caem	Снижает 3D-разрешение при просадке FPS	프레임 하락 시 3D 해상도 자동 낮춤	流畅优先下面的说明小字
+dmCustomQ3dSmoothHint	自动调整 3D 清晰度以适应帧率限制	Auto-adjusts 3D resolution to the FPS cap	Ajusta la resolución 3D al límite de FPS		Ajusta a resolução 3D ao limite de FPS	Автоматически подстраивает 3D под лимит FPS	FPS 제한에 맞춰 3D 해상도 자동 조절	流畅优先下面的说明小字
 dmCustomQ3dQuality	画质优先	Quality first	Calidad primero		Priorizar qualidade	Качество важнее	화질 우선	自定义页「3D 画质」单选的第二项（q3d=1）
 dmCustomQ3dQualityHint	始终保持设定的 3D 清晰度	Always keeps the set 3D resolution	Mantiene siempre la resolución 3D elegida		Mantém sempre a resolução 3D definida	Всегда держит заданное 3D-разрешение	설정한 3D 해상도 항상 유지	画质优先下面的说明小字
 dmCustomLootFilter	掉落过滤（噩梦起自动隐藏杂物）	Loot Filter (auto, Nightmare+)	Filtro de botín (auto, Pesadilla+)		Filtro de saque (auto, Pesadelo+)	Фильтр лута (авто, Кошмар+)	루트 필터 (악몽부터 자동)	自定义页开关；Loot Filter 是原版过滤器的英文名
@@ -412,8 +413,8 @@ dmCustomBrightFullHint	地下城与夜里最多亮 4 倍	Dungeons and nights up 
 dmCustomScale3d	3D 清晰度	3D resolution	Resolución 3D		Resolução 3D	Разрешение 3D	3D 해상도	自定义页 3D 清晰度单选的标题（dm_custom.c 键 scale3d，hle_oe.c，#149）
 dmCustomScale3dLow	3D 清晰度 60%（省电）	3D resolution 60% (power saver)	Resolución 3D 60% (ahorro)		Resolução 3D 60% (economia)	3D-разрешение 60% (экономия)	3D 해상도 60% (절전)	3D 清晰度第一项（scale3d=0）
 dmCustomScale3dLowHint	发热和耗电更少，画面稍糊	Less heat and battery use, softer picture	Menos calor y batería, imagen más suave		Menos calor e bateria, imagem mais suave	Меньше нагрев и расход, мягче картинка	발열·배터리 감소, 화면이 약간 흐림	省电下面的说明小字
-dmCustomScale3dMid	3D 清晰度 均衡（缺省）	3D resolution balanced (default)	Resolución 3D media (pred.)		Resolução 3D equilibrada (padrão)	3D-разрешение: баланс (умолч.)	3D 해상도 균형 (기본)	3D 清晰度第二项（缺省，scale3d=1）
-dmCustomScale3dMidHint	缺省的清晰度，流畅与清楚兼顾	The default: smooth and reasonably sharp	La predeterminada: fluida y bastante nítida		O padrão: fluida e razoavelmente nítida	По умолчанию: плавно и достаточно чётко	기본값: 부드럽고 충분히 선명	均衡下面的说明小字
+dmCustomScale3dMid	3D 清晰度 均衡	3D resolution balanced	Resolución 3D media		Resolução 3D equilibrada	3D-разрешение: баланс	3D 해상도 균형	3D 清晰度第二项（scale3d=1）
+dmCustomScale3dMidHint	流畅与清楚兼顾	Balances smoothness and sharpness	Equilibra fluidez y nitidez		Equilibra fluidez e nitidez	Баланс плавности и чёткости	부드러움과 선명도의 균형	均衡下面的说明小字
 dmCustomScale3dFull	3D 清晰度 100%（清晰）	3D resolution 100% (sharp)	Resolución 3D 100% (nítida)		Resolução 3D 100% (nítida)	3D-разрешение 100% (чётко)	3D 해상도 100% (선명)	3D 清晰度第三项（scale3d=2）
 dmCustomScale3dFullHint	画面最清楚，发热和耗电更多	Sharpest picture, more heat and battery use	Imagen más nítida, más calor y batería		Imagem mais nítida, mais calor e bateria	Чётче всего, больше нагрев и расход	가장 선명, 발열·배터리 증가	清晰下面的说明小字
 dmDoorRift	大秘境	Greater Rift	Grieta superior	Grieta mayor	Fenda Maior	Великий рифт	그레이터 리프트	城里大秘境传送门头顶的名牌（dm_rift.c dm_door_label）

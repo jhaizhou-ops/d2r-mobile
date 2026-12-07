@@ -26,9 +26,35 @@ python3 dm/tools/d2rm_android.py <Switch 版 3.3.94012 的 Update 目录> <输�
 
 把这个 `android` 文件夹整个拷到手机的 `Download/S2X/D2R Mobile/` 下，游戏资源（`RomFS/data` 整个目录）拷成同一处的 `data`。打开 App：发现新的导入包就拷进内部目录 `files/dm/`（显示进度，第一次一两分钟），然后启动。导入包要与 App 同一版本（`pack_info.txt` 里的产物代号与 App 编入的相同），不同时 App 会说明。导入完，手机上的 `android` 文件夹可以删掉；导入包里有游戏内容，只给自己用。
 
+### Retroid 私人侧载配置
+
+要启用固定输出配置，在启动 App 前于 `Android/data/<package>/files/` 创建空文件 `fixed-900p`。此配置将输出和 UI 固定在 1600x900；没有该文件时保持原有的设备比例和全屏行为。自定义页的 3D 清晰度控制中，流畅优先在 60% 和所选上限之间自动调整，画质优先则固定所选值。清晰允许 900p 到 540p 的完整范围，均衡将上限限制为 85%，省电固定为 60%。帧率上限可选 30、40、60 或 120 fps；只有当前显示刷新率约为 120 Hz 或更高时才显示 120。没有已存帧率设置时，默认选择不高于当前刷新率的最高目标，在保存设置前随刷新率变化。已有设置会保留；保存的 120 目标在刷新率低于 120 Hz 时暂用 60，刷新率恢复后再用 120。旧版 30/60 省电设置会迁移；回退到旧版时，40 和 120 对应 60。帧率是目标而非保证。
+
+安卓使用 FIFO 垂直同步，默认请求 120 Hz 显示模式（`gfx-frame-rate` 标记可覆盖该请求），实际模式由安卓决定。60 Hz 下的 40 fps 呈现间隔不均匀（16.7/33.3 毫秒）。已保存的设置优先；120 fps 也需要足够快的设备，支持 120 Hz 不代表安卓一定会启用该模式。
+
+安卓控制器根据约 350 毫秒的平均帧间隔和近期 GPU 时间估算目标比例，直接跳到支持的 5 个百分点档位，避免中间档位重建。持续 GPU 压力下目标是在半秒内响应；恢复画质需约 1–2 秒的稳定帧间隔和估算的 GPU 余量，每次最多提高 10 个百分点。每次调整后要等新尺寸生效和新的 GPU 采样，避免将重建卡顿误认为新的过载。实际响应受帧交付、测量和主线程调度限制。GPU 余量充足时不会降低分辨率，因此 CPU 或加载瓶颈仍可能导致帧率低于目标。选角 3D 场景也参与调整，加载时暂停；没有 GPU 时间数据时保守地按帧间隔一次下降一档，不能预测下一档的成本。
+
+私人离线使用时，可由自己的资源目录及匹配的安卓导入包生成 ZIP64 包；存在匹配的 `.data.holes` 表时也会包含：
+
+```sh
+python3 dm/tools/d2rm_private_bundle.py --data /path/to/Update/RomFS/data \
+  --runtime /path/to/android --product "$(cat dm/PRODUCT)" \
+  --output /private/path/d2r-data.zip
+python3 dm/android/tools/deploy_private_bundle.py --adb /path/to/adb \
+  --aapt /path/to/build-tools/aapt --serial DEVICE_SERIAL \
+  --package com.xiaoboluo.d2r.adaptive --apk /path/to/app-debug.apk \
+  --bundle /private/path/d2r-data.zip
+```
+
+APK 必须具有指定应用 ID 和兼容的签名。安装脚本拒绝覆盖已有资源包，校验 USB 传输的哈希并启动 App。原生启动之前，App 校验产物代号、路径、大小和逐文件哈希，暂存到应用专属存储并导入运行文件；再次启动时重新校验暂存文件而不重新解压。空间须容纳压缩包、解压文件、导入副本及安全余量。包内含自己的游戏内容，只能私人保存；不要包含密钥、存档或签名材料，且须独立备份，因为卸载时安卓可能删除应用专属文件。此 ZIP64 格式用于私人侧载，不是 Google Play 扩展文件。没有资源包时仍可使用旧的共享目录导入。资源包安装的 `export` 和 `save-import` 标记放在 `Android/data/<package>/files/`，而非旧共享游戏目录。
+
+目前 App 使用安卓系统 Vulkan 驱动，没有自定义驱动加载器，因此此配置不能选择 Turnip 压缩包。
+
 ## 本地构建
 
 当前配置使用 JDK 17 或更新版本、Gradle 9.8.1、Android SDK 36、NDK 29.0.14206865、CMake 3.31.6 和 Python 3。ARM64 设备要求 Android 12/API 31 或更新系统及具备所需设备能力的 Vulkan 1.1。这些是构建和清单要求，不代表符合条件的机型都已验证。首台目标是 vivo X200 Ultra（Android 16/API 36、Adreno 830）。
+
+要隔离构建调试壳 APK，可运行 `python3 dm/android/tools/shell_apk.py <RomFS 目录> <工作目录>`：它把当前 Git 工作树文件复制到工作目录下的新目录，在那里生成壳用数据表并用 Gradle 构建。需要 Python 3.10 或更新版本及上述安卓构建工具；设置 `JAVA_HOME`、`ANDROID_HOME` 并将 Gradle 加入 `PATH`（或用 `--gradle` 指定）。`--offline` 禁止 Gradle 下载依赖。构建文件和游戏派生数据留在新工作目录中。此工具仅用于构建，不安装或传输到设备；原生 Windows 和 Linux 尚未验证。
 
 按根目录准备说明提供自己的游戏文件。参考 `dm/host/Makefile` 的规则，在仓外生成 `dm_vault_tab.h`、`dm_hud_exp.h`、`dm_bright_levels.inc`。`ANDROID_HOME` 与 `ANDROID_SDK_ROOT` 必须指向同一个 SDK，`JAVA_HOME` 指向 JDK。在仓库根目录执行：
 

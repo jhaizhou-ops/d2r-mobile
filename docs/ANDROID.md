@@ -4,6 +4,75 @@ The Android version works like the iOS shell: the release page has an **APK that
 
 中文：[ANDROID.zh-CN.md](ANDROID.zh-CN.md)
 
+## USB installer (experimental)
+
+The repository includes two Python entry points for an authorized USB-connected
+Android device. Run them from the folder containing your own base and update
+`.nsp` or `.xci` files and `prod.keys`; alternatively supply explicit paths:
+
+```
+python3 /path/to/repository/install-android-source.py --keys /path/to/prod.keys --packages /path/to/base.nsp /path/to/update.nsp
+python3 /path/to/repository/install-android-release.py --keys /path/to/prod.keys --packages /path/to/base.nsp /path/to/update.nsp
+```
+
+On Windows use `py -3` in place of `python3`. The source command requires a
+Git working tree and builds its current files into a locally debug-signed APK.
+The release command selects the latest stable official release once per run and
+checks the release APK and shell zip against GitHub's SHA-256 asset digests.
+`--apk` and `--shell` can point to matching files already on disk. A release
+installer bundle attached to a release instead uses that release's bundled
+source and pins its release ID, tag, source commit and asset digests.
+
+The scripts require Python 3.11 or newer. After confirmation they can download
+SHA-256-pinned Android Platform Tools and Gradle, build hactool at a pinned
+commit, download a SHA-512-pinned .NET 10 SDK when required, install pinned
+Python packages in a run-local virtual environment, and
+use an existing Android SDK manager to install missing SDK components. Git,
+make and GCC are needed to build hactool. The Vulkan shader tools, a JDK,
+Android SDK command-line tools, and, where no matching prebuilt shell tools are
+available, clang must currently be installed separately. Releases requiring a
+different .NET SDK version also need it installed separately. Set
+`ANDROID_HOME` for source builds and put the needed tools on `PATH`; `--adb`,
+`--hactool`, `--gradle`, and `--shell` can supply particular tools or files.
+The installed tools are checked, but not every externally supplied binary is
+version-pinned. This is not a guarantee of byte-identical builds.
+
+The installer checks device authorization, Android version, ABI, reported Vulkan
+version and estimated host and device free space. Space estimates are
+conservative and cannot account for concurrent writes or every filesystem.
+Existing `Download/S2X/D2R Mobile` folders are never overwritten: move or back
+up existing content yourself before using this installer. It never uninstalls
+the app or clears saves; Android may reject an update if its signing key differs.
+The script checks file hashes after transfer, but the phone still requires USB
+authorization and the app's all-files-access permission. Open the app and wait
+for import before confirming device import-pack cleanup.
+
+Each run uses a new directory under `.d2r-installer-work` in the current folder
+(`--workdir` changes its parent). It asks before deleting run files, including
+on failure; temporary key copies are removed immediately after extraction.
+Locally generated debug signing keys persist under `~/.d2r-mobile/android` so
+future builds can update without losing saves. Windows and Linux execution and
+an uninterrupted full installer run have not yet been verified. A macOS source
+build, import-pack generation, and USB deployment have been tested on a Flip 2;
+the transfer required a retry after USB disconnections, and first-launch import
+was confirmed on the device.
+
+Unofficial local test bundles can contain a debug-signed APK, its matching
+source snapshot, the upstream shell tools and `install-android-bundle.py`.
+That entry point uses the included APK rather than selecting an official
+release. Its manifest checks bundle files for accidental changes but does not
+authenticate the publisher. A test recipient still supplies their own game
+packages and keys. These bundles are not official release artifacts and do not
+upgrade APKs signed with a different key. The bundle packager requires a Git
+checkout and rejects source snapshot files not tracked by that checkout.
+
+Release maintainers: `.github/workflows/android-installer-release.yml` packages
+the tagged, tracked source and uploads `D2RMobile-android-installer.zip` when a
+stable release is published. The matching APK and shell zip must be attached
+first; if they are unavailable when the workflow runs, attach them and rerun
+the job. A rerun accepts an identical existing installer but refuses to replace
+a different asset.
+
 **Where it stands:**
 
 | Step | Status |
