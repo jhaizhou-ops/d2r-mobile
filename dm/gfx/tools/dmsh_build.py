@@ -28,9 +28,16 @@ XLATE = os.environ.get('XLATE', f'{DM_ROOT}/build/gfx/dmsh_xlate/dmsh_xlate')
 FACTS = dmsh_facts.load()
 if not FACTS: sys.exit('【红】没有作答表 nvn/shader_facts.tsv（随仓库；维护者用 dmsh_facts.py --freeze 重出）')
 IOSOUT = os.environ.get('IOSOUT')   # 设了就同时出 iOS 版（iphoneos metallib + 反射）到该目录 | if set, also build the iOS version (iphoneos metallib + reflection) into that directory
+def ensure_dir(d):
+    """Create d; an existing one counts as done. On a network share (Windows client on Samba), when threads create the same directory at
+    once, the losers' mkdir says it exists and the follow-up isdir can still read the client's cached "not found", so
+    os.makedirs(exist_ok=True) raises FileExistsError (S2Arm #2665). Let it through: if d really is not a directory, the write right after fails with the real error."""
+    try: os.makedirs(d, exist_ok=True)
+    except FileExistsError: pass
+
 if IOSOUT:
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../ios/tools')); import ios_metal
-    IOSOUT = os.path.join(IOSOUT, 'b-' + CHAIN); os.makedirs(IOSOUT, exist_ok=True)
+    IOSOUT = os.path.join(IOSOUT, 'b-' + CHAIN); ensure_dir(IOSOUT)
 MAIN = os.environ.get('MAIN', f'{DM_ROOT}/data/switch/3.3.94012/Update/ExeFS/main')
 MAP = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../nvn/shader_map.tsv')
 BF_WANT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../nvn/bf_want.tsv')
@@ -47,7 +54,7 @@ def records(d):
     return [d[x:(r[k + 1] if k + 1 < len(r) else len(d))] for k, x in enumerate(r)]
 
 def clone(src, dst):
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    ensure_dir(os.path.dirname(dst))
     tmp = dst + '.tmp-' + str(os.getpid()) + '-' + str(threading.get_ident())
     r = subprocess.run(['cp', '-c', src, tmp], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60)
     if r.returncode:
@@ -55,7 +62,7 @@ def clone(src, dst):
     os.replace(tmp, dst)
 
 def atomic_json(path, value):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    ensure_dir(os.path.dirname(path))
     tmp = path + '.tmp-' + str(os.getpid()) + '-' + str(threading.get_ident())
     with open(tmp, 'w') as f: json.dump(value, f, ensure_ascii=False, indent=1)
     os.replace(tmp, path)
@@ -133,7 +140,7 @@ def publish_cache(key, digest, rule_fp, code_fp):
     if not found: return
     root, files = found
     for label, names in files.items():
-        d = os.path.join(root, label); os.makedirs(d, exist_ok=True)
+        d = os.path.join(root, label); ensure_dir(d)
         for name in names: clone(os.path.join(out if label == 'mac' else IOSOUT, name), os.path.join(d, name))
         for name in names:
             if name.endswith('.json'):
@@ -165,7 +172,7 @@ def bf_cache_restore(key, digest, fmeta, fmsl):
     return True
 
 def bf_cache_publish(digest, fmsl, maclib, ioslib, fmeta):
-    root = bf_cache_root(digest); os.makedirs(root, exist_ok=True)
+    root = bf_cache_root(digest); ensure_dir(root)
     clone(fmsl, os.path.join(root, 'metal'))
     clone(maclib, os.path.join(root, 'mac.metallib'))
     if IOSOUT: clone(ioslib, os.path.join(root, 'ios.metallib'))
@@ -425,7 +432,7 @@ def finish(key, w, j, c1):
 
 keys = sorted(want) if want else sorted(loc)
 NJ = int(os.environ.get('J', '8'))
-os.makedirs(out, exist_ok=True)
+ensure_dir(out)
 w = tempfile.mkdtemp(prefix='dmsh_', dir=os.environ.get('WORK'))
 packs, jobs, c1s = {}, {}, {}
 digests, rule_fps, cache_reasons, cache_hits = {}, {}, {}, set()
