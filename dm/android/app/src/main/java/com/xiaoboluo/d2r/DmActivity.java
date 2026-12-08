@@ -553,6 +553,7 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
         if (numericMax >= 0) message = getString(R.string.dmAndroidQuantityRange, numericMax);
         if (title.isEmpty()) title = getString(nameRule ? R.string.dmNameTitle : numericMax >= 0 ? R.string.dmQtyTitle : R.string.dmInputTitle);
         final boolean[] finished = {false};
+        final boolean[] armed = {false};   // 组字中已经提示过一次，再点「确定」就收下 | the composing hint was shown once; the next OK accepts
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle(title).setMessage(message).setView(input)
             .setPositiveButton(R.string.dmConfirm, null).setNegativeButton(R.string.dmCancel, (d, which) -> {})
             .create();
@@ -572,9 +573,13 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
                 String value = composing ? TextInputRules.normalize(input.getText().toString(), maxChars, nameRule, numericMax) : input.getText().toString();
                 int error = nameRule ? TextInputRules.nameError(value) : 0;
                 input.setError(blocking ? getString(R.string.dmNamePickIme) : error == 1 ? getString(R.string.dmNameTooShort) : error == 2 ? getString(R.string.dmNameEdge) : null);
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(!blocking && error == 0);
+                // 组字中也不灰「确定」：中日韩 / 读不到语言的键盘第一次点只提示先选字，紧接着再点一次就按框里的字收下（#354：有的键盘报不出语言、或在别的语言下也一直组字，不能把人卡死）。
+                // OK is not disabled while composing: on CJK / unknown-language keyboards the first tap only shows the hint, and a second tap right after
+                // accepts the text as shown (#354: some keyboards report no language or keep composing in other languages too, so nobody may get stuck).
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(error == 0);
             };
             Runnable settle = () -> {
+                armed[0] = false;
                 Editable text = input.getText();
                 if (BaseInputConnection.getComposingSpanStart(text) < 0) {
                     String normalized = TextInputRules.normalize(text.toString(), maxChars, nameRule, numericMax);
@@ -617,7 +622,8 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
                 // The keyboard is still composing (not a CJK keyboard): end the composing so the text is final, restart the keyboard on this field,
                 // then submit the normalized value
                 if (BaseInputConnection.getComposingSpanStart(text) >= 0) {
-                    if (TextInputRules.blocksWhileComposing(imeLanguageTag())) { check.run(); return; }
+                    if (TextInputRules.blocksWhileComposing(imeLanguageTag()) && !armed[0]) {
+                        armed[0] = true; input.setError(getString(R.string.dmNamePickIme)); return; }
                     BaseInputConnection.removeComposingSpans(text);
                     InputMethodManager imm = getSystemService(InputMethodManager.class);
                     if (imm != null) imm.restartInput(input);
