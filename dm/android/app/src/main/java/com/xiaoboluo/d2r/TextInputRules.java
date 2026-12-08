@@ -1,6 +1,7 @@
 package com.xiaoboluo.d2r;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 
 // 同 iOS 输入框的角色名 / 金币规则；纯 Java 部分可在主机验证。
 // Character-name and quantity rules shared with the iOS dialog; testable on the host JVM.
@@ -32,6 +33,18 @@ final class TextInputRules {
             value = value.substring(0, end);
         }
         return value;
+    }
+
+    // 输入法还在组字时要不要挡住「确定」：中 / 日 / 韩输入法的组字是拼音、假名、字母组合，还不是想打的字，要先选完；
+    // 其他语言的键盘（拉丁、西里尔等）有的在按空格前一直把整个词标成组字，那个词就是名字本身，不挡。读不到语言时照旧挡。
+    // Whether composing text keeps OK disabled: on Chinese / Japanese / Korean keyboards it is pinyin, kana or jamo, not yet the intended
+    // characters, so it has to be finished first. Some other keyboards (Latin, Cyrillic...) mark the whole word as composing until space,
+    // and that word is the name itself, so it does not block. An unknown language blocks, as before.
+    static boolean blocksWhileComposing(String languageTag) {
+        if (languageTag == null || languageTag.isEmpty()) return true;
+        String lang = languageTag.toLowerCase(Locale.ROOT);
+        for (int i = 0; i < lang.length(); i++) { char c = lang.charAt(i); if (c == '-' || c == '_') { lang = lang.substring(0, i); break; } }
+        return lang.isEmpty() || lang.equals("und") || lang.equals("zh") || lang.equals("yue") || lang.equals("ja") || lang.equals("ko");
     }
 
     static int nameError(String value) {
