@@ -36,15 +36,15 @@ for signature, first_destroy in [('void clear_pipeline_objects(){', None),
                                   ('void clear_descriptor_caches(){', 'vkDestroyDescriptorUpdateTemplate'),
                                   ('void clear_render_pass_cache(){', None)]:
     block = balanced(source, source.index(signature))
-    assert 'pipe_memo_valid=false' in block, signature
+    assert 'pipe_memo_clear()' in block, signature
     if first_destroy:
-        assert block.index('pipe_memo_valid=false') < block.index(first_destroy), signature
+        assert block.index('pipe_memo_clear()') < block.index(first_destroy), signature
 lookup = balanced(source, source.index('void pipeline_lookup('))
-assert lookup.index('pipe_memo_valid=false') < lookup.index('pipeline_objects.erase(oldest)')
+assert lookup.index('pipe_memo_clear()') < lookup.index('pipeline_objects.erase(oldest)')
 shutdown = balanced(source, source.index('extern "C" int xbg_game_shutdown(){'))
 for call in ['clear_pipeline_objects()', 'clear_descriptor_caches()', 'clear_render_pass_cache()']:
     assert shutdown.index(call) < shutdown.index('shaders.clear()'), call
 assert 'shaders.erase' not in source and source.count('shaders.clear()') == 1
 assert 'render_pass_cache.erase' not in source and 'layout_cache.erase' not in source
-assert '!ab_off("pipememo")' in source and '"/gfx-pipe-memo"' in source and 'pipe_memo_valid=false;if(m)' in source
+assert '!ab_off("pipememo")' in source and '"/gfx-pipe-memo"' in source and 'pipe_memo_clear();if(m)' in source
 print('PASS: 31 actual State fields, memo key slices, clear/evict/shutdown invalidation and opt-in/A-B source wiring; not a native or GPU test')
