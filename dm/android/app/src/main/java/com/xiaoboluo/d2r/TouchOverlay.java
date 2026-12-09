@@ -176,6 +176,16 @@ public final class TouchOverlay extends View {
     private float viewH() { return viewHdp>0?viewHdp:getHeight()/density; }
     @Override protected void onSizeChanged(int w,int h,int oldw,int oldh) {
         cancelTouches(); resizeNative();
+        if (android.os.Build.VERSION.SDK_INT >= 29 && w > 0 && h > 0) {
+            float d = getResources().getDisplayMetrics().density;
+            int bandH = Math.min(h, Math.round(195f * d));
+            int edgeW = Math.min(w / 3, Math.round(96f * d));
+            int top = Math.max(0, h - bandH);
+            java.util.List<android.graphics.Rect> rects = new java.util.ArrayList<>(2);
+            rects.add(new android.graphics.Rect(0, top, edgeW, h));
+            rects.add(new android.graphics.Rect(w - edgeW, top, w, h));
+            setSystemGestureExclusionRects(rects);
+        }
     }
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
