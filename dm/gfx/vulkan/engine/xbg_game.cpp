@@ -565,7 +565,16 @@ uint64_t tex_gen[6]={},buf_gen[6]={},slot_serial=1;
 uint64_t soft_bc_reupload_ns=0;constexpr uint64_t soft_bc_idle_ns=10ull*1000000000;
 struct DriverCache{uint64_t gen=0,slot=0;Buffer buffer;};DriverCache driver_cache[6][2];
 struct SupportCache{float w=-1,h=-1;uint64_t slot=0;Buffer buffer;};SupportCache support_cache;
-struct SetKeyHash{size_t operator()(const std::vector<uint64_t> &k)const{uint64_t h=1469598103934665603ull;for(uint64_t v:k){h^=v;h*=1099511628211ull;h^=h>>32;}return size_t(h);}};
+static inline uint64_t hash_u64_slice(const uint64_t *p,size_t n){
+#if defined(__ARM_FEATURE_CRC32)
+    uint32_t h1=0xffffffffu,h2=0x9e3779b9u;
+    for(size_t i=0;i<n;i++){h1=__builtin_arm_crc32cd(h1,p[i]);h2=__builtin_arm_crc32cd(h2,p[i]^(uint64_t(i)<<32));}
+    return (uint64_t(h2)<<32)|h1;
+#else
+    uint64_t h=1469598103934665603ull;for(size_t i=0;i<n;i++){h^=p[i];h*=1099511628211ull;h^=h>>32;}return h;
+#endif
+}
+struct SetKeyHash{size_t operator()(const std::vector<uint64_t> &k)const{return size_t(hash_u64_slice(k.data(),k.size()));}};
 uint64_t set_cache_hits=0,set_cache_misses=0,uniform_trimmed=0;bool template_enabled=true;uint64_t template_updates=0,plain_updates=0;bool set_cache_enabled=true; // same-process A/B showed no gain on Maleoon
 // In-process A/B (iOS method: alternate in the same process, same thermal state). files/gfx-ab-toggle holding
 // N (seconds) flips ab_on every N seconds; ab_on=false disables the optimization under test. Perf lines carry ab=.
@@ -3081,17 +3090,50 @@ std::atomic<uint64_t> memo_epoch{1};bool dyn_partial_enabled=true;uint64_t key_d
 // Front of the memo lookup: a draw whose key equals the key last found reuses that entry without hashing the key and
 // walking its bucket. Any change that can erase an entry or rehash the map (clear, sweep, erase, insert) moves
 // memo_mod_gen, which drops the front. A/B target memofront looks every key up.
-std::vector<uint64_t> memo_front_key;std::unordered_map<std::vector<uint64_t>,DescMemo,SetKeyHash>::iterator memo_front_it;
-uint64_t memo_mod_gen=1,memo_front_gen=0,memo_front_hits=0;unsigned memo_front_slot=~0u;
-// 仅动态 UBO 地址变化时的 O(1) memo_front 快路径：当非 UBO 静态绑定世代 desc_static_gen 未变且上次命中的所有
-// UBO/driver2 均为动态绑定时，只复核这几个动态 UBO 槽并跳过 5 阶段绑定扫描与 ~50 字 key 重建。A/B 目标 descgen 可关。
-// O(1) memo_front fast path when only dynamic UBO addresses change: if desc_static_gen (non-UBO descriptor state) did not move
-// and all UBO/driver2 bindings of the previous hit were dynamic, re-verify only those UBO slots instead of scanning all 5 stages
-// and rebuilding the ~50-word key. A/B target descgen disables.
 struct FrontDynSlot{uint8_t ns,slot;uint32_t b_bytes;uint64_t order;size_t expected_copy;}; // expected_copy==0 means unbound (!addr||!size)
+static constexpr uint32_t DESC_FRONT_SETS=256, DESC_FRONT_MAX_WORDS=96, DESC_FRONT_MAX_DYN=16;
+struct DescFrontSlot {
+    uint64_t mod_gen=0;
+    uint64_t hash=0;
+    unsigned slot=~0u;
+    uint16_t key_len=0;
+    uint8_t n_dyn=0;
+    bool all_ubo_dyn=false;
+    bool ab_dyn=false;
+    std::unordered_map<std::vector<uint64_t>,DescMemo,SetKeyHash>::iterator it;
+    uint64_t key_words[DESC_FRONT_MAX_WORDS];
+    FrontDynSlot dyn_slots[DESC_FRONT_MAX_DYN];
+};
+DescFrontSlot desc_front_table[DESC_FRONT_SETS][2];
+uint8_t desc_front_rr[DESC_FRONT_SETS]={};
+DescFrontSlot *memo_last_front=nullptr;
+uint64_t memo_mod_gen=1,memo_front_hits=0;
 uint64_t desc_static_gen=1,memo_front_static_gen=0;
-bool memo_front_static_ok=false,memo_front_ab_dyn=false;
-std::vector<FrontDynSlot> memo_front_dyn_slots;
+bool memo_front_static_ok=false;
+static inline DescFrontSlot *desc_front_find(const uint64_t *kw,size_t kn,uint64_t kh,unsigned si){
+    auto &set=desc_front_table[kh&(DESC_FRONT_SETS-1)];
+    for(int w=0;w<2;w++){
+        DescFrontSlot &e=set[w];
+        if(e.mod_gen==memo_mod_gen && e.slot==si && e.hash==kh && e.key_len==kn && !memcmp(e.key_words,kw,kn*8))return &e;
+    }
+    return nullptr;
+}
+static inline DescFrontSlot *desc_front_put(const uint64_t *kw,size_t kn,uint64_t kh,unsigned si,
+    std::unordered_map<std::vector<uint64_t>,DescMemo,SetKeyHash>::iterator it,
+    const std::vector<FrontDynSlot> &ds,bool all_dyn,bool ab_d){
+    if(kn>DESC_FRONT_MAX_WORDS)return nullptr;
+    uint32_t idx=uint32_t(kh&(DESC_FRONT_SETS-1));auto &set=desc_front_table[idx];
+    uint32_t w=(set[0].mod_gen!=memo_mod_gen)?0:((set[1].mod_gen!=memo_mod_gen)?1:(desc_front_rr[idx]^=1));
+    DescFrontSlot &e=set[w];
+    e.mod_gen=memo_mod_gen;e.hash=kh;e.slot=si;e.key_len=uint16_t(kn);e.it=it;
+    memcpy(e.key_words,kw,kn*8);
+    if(all_dyn && ds.size()<=DESC_FRONT_MAX_DYN){
+        e.all_ubo_dyn=true;e.n_dyn=uint8_t(ds.size());
+        if(e.n_dyn)memcpy(e.dyn_slots,ds.data(),e.n_dyn*sizeof(FrontDynSlot));
+    }else{e.all_ubo_dyn=false;e.n_dyn=0;}
+    e.ab_dyn=ab_d;
+    return &e;
+}
 uint64_t desc_ns[6]={};bool desc_memo_enabled=true;uint64_t desc_memo_hits=0,desc_memo_misses=0,desc_memo_why[6]={};
 std::vector<MemoImage> desc_memo_images;std::vector<DescMemo::Dyn> desc_memo_dyn;bool desc_memo_recording=false;
 std::vector<DescMemo::Texel> desc_memo_texel;bool desc_memo_texel_fail=false;
@@ -3176,17 +3218,20 @@ void descriptors(Descriptors &out,Commands &commands,bool compute){
     if(ok){CPU_SCOPE(Descriptor);
         static std::vector<DynUbo> dyn_ubos;dyn_ubos.clear();
         auto hit=desc_memo.end();bool fast_front=false;
-        if(memo_front_static_ok && memo_front_static_gen==desc_static_gen && memo_front_gen==memo_mod_gen && memo_front_slot==slot_index && memo_front_ab_dyn==ab_off("dyn") && !tags && !ab_off("descgen") && !ab_off("memofront")){
+        if(memo_front_static_ok && memo_last_front && memo_front_static_gen==desc_static_gen && memo_last_front->mod_gen==memo_mod_gen && memo_last_front->slot==slot_index && memo_last_front->ab_dyn==ab_off("dyn") && !tags && !ab_off("descgen") && !ab_off("memofront")){
+            const DescFrontSlot &lf=*memo_last_front;
             bool fok=true;
-            for(const auto &ds:memo_front_dyn_slots){
+            for(uint8_t di=0;di<lf.n_dyn;di++){
+                const auto &ds=lf.dyn_slots[di];
                 auto r=state.ub[ds.ns][ds.slot];
                 if(ds.expected_copy==0){if(r.address && r.size){fok=false;break;}continue;}
                 if(!r.address || !r.size){fok=false;break;}
-                size_t copy=cam::bound(r.address,std::min<size_t>(r.size,ds.b_bytes?ds.b_bytes:65536u),r.size,true);
+                size_t raw_c=std::min<size_t>(r.size,ds.b_bytes?ds.b_bytes:65536u);
+                size_t copy=__builtin_expect(cam::mode()<=0,1)?raw_c:cam::bound(r.address,raw_c,r.size,true);
                 if(copy!=ds.expected_copy){fok=false;break;}
                 dyn_ubos.push_back({ds.order,r.address,copy});
             }
-            if(fok){memo_check_epoch();hit=memo_front_it;++memo_front_hits;fast_front=true;}
+            if(fok){memo_check_epoch();hit=lf.it;++memo_front_hits;fast_front=true;}
             else dyn_ubos.clear();
         }
         static std::vector<FrontDynSlot> cur_dyn_slots;bool all_ubo_dyn=true;
@@ -3205,7 +3250,7 @@ void descriptors(Descriptors &out,Commands &commands,bool compute){
                 for(unsigned element=0;element<b.count;element++){unsigned slot=b.slot+element;
                     switch(b.source){
                     case XBG_SOURCE_UNIFORM:case XBG_SOURCE_STORAGE:{if(slot>=16){ok=false;break;}auto r=b.source==XBG_SOURCE_UNIFORM?state.ub[ns][slot]:state.sb[ns][slot];
-                        if(UBO_DYN(dmode,b) && b.source==XBG_SOURCE_UNIFORM && r.address && r.size){size_t copy=cam::bound(r.address,std::min<size_t>(r.size,b.bytes?b.bytes:65536),r.size,true);key.push_back(copy);if(tags)ktag.push_back(2);uint64_t ord=(uint64_t(b.binding)<<32)|element;dyn_ubos.push_back({ord,r.address,copy});cur_dyn_slots.push_back({uint8_t(ns),uint8_t(slot),b.bytes,ord,copy});} // address only moves the dynamic offset
+                        if(UBO_DYN(dmode,b) && b.source==XBG_SOURCE_UNIFORM && r.address && r.size){size_t raw_c=std::min<size_t>(r.size,b.bytes?b.bytes:65536u);size_t copy=__builtin_expect(cam::mode()<=0,1)?raw_c:cam::bound(r.address,raw_c,r.size,true);key.push_back(copy);if(tags)ktag.push_back(2);uint64_t ord=(uint64_t(b.binding)<<32)|element;dyn_ubos.push_back({ord,r.address,copy});cur_dyn_slots.push_back({uint8_t(ns),uint8_t(slot),b.bytes,ord,copy});} // address only moves the dynamic offset
                         else{if(b.source==XBG_SOURCE_UNIFORM){if(UBO_DYN(dmode,b) && (!r.address || !r.size))cur_dyn_slots.push_back({uint8_t(ns),uint8_t(slot),b.bytes,0,0});else all_ubo_dyn=false;}
                             key.push_back(r.address);key.push_back(r.size);if(tags){ktag.push_back(b.source==XBG_SOURCE_UNIFORM?3:10);ktag.push_back(4);}}break;}
                     case XBG_SOURCE_SUPPORT:key.push_back((uint64_t(uint32_t(state.viewport.width))<<32)|uint32_t(state.viewport.height));key.push_back(state.color.alpha_func);if(tags){ktag.push_back(5);ktag.push_back(6);}break;
@@ -3219,25 +3264,32 @@ void descriptors(Descriptors &out,Commands &commands,bool compute){
                 if(!ok)break;
             }}}
         if(ok){if(!fast_front){memo_check_epoch();
-            if(memo_front_gen==memo_mod_gen && memo_front_slot==slot_index && !ab_off("memofront") && memo_front_key==key){hit=memo_front_it;++memo_front_hits;memo_front_static_gen=desc_static_gen;memo_front_static_ok=all_ubo_dyn;memo_front_ab_dyn=ab_off("dyn");memo_front_dyn_slots=cur_dyn_slots;}
-            else{hit=desc_memo.find(key);if(hit!=desc_memo.end()){memo_front_key=key;memo_front_it=hit;memo_front_gen=memo_mod_gen;memo_front_slot=slot_index;memo_front_static_gen=desc_static_gen;memo_front_static_ok=all_ubo_dyn;memo_front_ab_dyn=ab_off("dyn");memo_front_dyn_slots=cur_dyn_slots;}}}
+            const uint64_t kh=hash_u64_slice(key.data(),key.size());
+            DescFrontSlot *df=(!ab_off("memofront") && key.size()<=DESC_FRONT_MAX_WORDS)?desc_front_find(key.data(),key.size(),kh,slot_index):nullptr;
+            if(df){hit=df->it;++memo_front_hits;memo_last_front=df;memo_front_static_gen=desc_static_gen;memo_front_static_ok=df->all_ubo_dyn;}
+            else{hit=desc_memo.find(key);if(hit!=desc_memo.end()){
+                DescFrontSlot *ins=desc_front_put(key.data(),key.size(),kh,slot_index,hit,cur_dyn_slots,all_ubo_dyn,ab_off("dyn"));
+                memo_last_front=ins;memo_front_static_gen=desc_static_gen;memo_front_static_ok=(ins && ins->all_ubo_dyn);}}}
             if(hit==desc_memo.end() && ktag.size()==key.size()){   // diagnostic: which key part differs from the last key of the same shaders
                 static std::unordered_map<std::vector<uint64_t>,std::vector<uint64_t>,SetKeyHash> last;std::vector<uint64_t> pre(key.begin(),key.begin()+5);
                 auto &prev=last[pre];if(prev.size()==key.size()){bool any=false;for(size_t i=0;i<key.size();i++)if(prev[i]!=key[i]){++key_diff[ktag[i]<12?ktag[i]:11];any=true;}if(!any)++key_diff[11];}else ++key_diff[prev.empty()?12:13];
                 prev=key;}
             if(hit!=desc_memo.end()){DescMemo &m=hit->second;
                 struct FreshDyn{uint64_t order;VkBuffer buffer;uint32_t offset;};
-                static std::vector<FreshDyn> fresh;fresh.clear();
+                FreshDyn fresh_stack[32];std::vector<FreshDyn> fresh_heap;
+                FreshDyn *fresh_ptr=fresh_stack;size_t fresh_n=0;
+                const size_t du_n=dyn_ubos.size();
+                if(__builtin_expect(du_n>32,0)){fresh_heap.resize(du_n);fresh_ptr=fresh_heap.data();}
                 bool sorted=true;uint64_t prev_ord=0;
-                for(auto &u:dyn_ubos){Buffer b=uniform_snapshot(u.address,u.copy);if(!fresh.empty() && u.order<prev_ord)sorted=false;prev_ord=u.order;fresh.push_back({u.order,b.buffer,uint32_t(b.offset)});}
-                if(!sorted)std::sort(fresh.begin(),fresh.end(),[](const FreshDyn &a,const FreshDyn &b){return a.order<b.order;});
+                for(size_t ui=0;ui<du_n;ui++){const auto &u=dyn_ubos[ui];Buffer b=uniform_snapshot(u.address,u.copy);if(fresh_n && u.order<prev_ord)sorted=false;prev_ord=u.order;fresh_ptr[fresh_n++]={u.order,b.buffer,uint32_t(b.offset)};}
+                if(__builtin_expect(!sorted,0)){for(size_t i=1;i<fresh_n;i++){FreshDyn v=fresh_ptr[i];size_t j=i;while(j>0 && v.order<fresh_ptr[j-1].order){fresh_ptr[j]=fresh_ptr[j-1];--j;}fresh_ptr[j]=v;}}
                 out.dynamic_offsets.clear();bool same=true;size_t fi=0;
-                for(auto &d:m.dyn){if(!d.uniform){
+                for(const auto &d:m.dyn){if(!d.uniform){
                         if(d.src==XBG_SOURCE_SUPPORT || d.src==XBG_SOURCE_DRIVER0 || d.src==XBG_SOURCE_DRIVER2){
                             Buffer &blk=d.src==XBG_SOURCE_SUPPORT?support_block():driver_block(d.ns,d.bank);if(blk.buffer!=d.buffer){same=false;break;}out.dynamic_offsets.push_back(uint32_t(blk.offset));}
                         else out.dynamic_offsets.push_back(d.offset);continue;}
-                    if(fi>=fresh.size() || fresh[fi].order!=d.order || fresh[fi].buffer!=d.buffer){same=false;break;}out.dynamic_offsets.push_back(fresh[fi].offset);++fi;}
-                same=same && fi==fresh.size();
+                    if(fi>=fresh_n || fresh_ptr[fi].order!=d.order || fresh_ptr[fi].buffer!=d.buffer){same=false;break;}out.dynamic_offsets.push_back(fresh_ptr[fi].offset);++fi;}
+                same=same && fi==fresh_n;
                 // 每个缓存项均核注册版本（包括 view）和存活图像；仅重建失效项。
                 // Every cached entry checks registration revision (including view) and live image identity.
                 // Repeated only when memo_check_gen moved since this entry's last pass: re-reading every record was ~12% of
@@ -4555,7 +4607,7 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
       warm::keep_rewritten=shader_reuse!=0;xbg_logf("NVN shader loads take the warm-up's rewritten SPIR-V=%d (marker gfx-shader-reuse; 2 also rewrites and compares)",shader_reuse);}}
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');choose_depth_storage(cut==std::string::npos?dir:dir.substr(0,cut));}
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');std::string base=cut==std::string::npos?dir:dir.substr(0,cut);FILE *m=fopen((base+"/gfx-no-imgpool").c_str(),"rb");imgpool::enabled=!m;if(m)fclose(m);xbg_logf("NVN image memory pool=%d (marker gfx-no-imgpool)",int(imgpool::enabled));}{std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');std::string base=cut==std::string::npos?dir:dir.substr(0,cut);FILE *m=fopen((base+"/gfx-no-shprep").c_str(),"rb");warm::prep_enabled=!m;if(m)fclose(m);}pipeguard::load();xbg_module_id_hook=warm::module_id;{std::string lp=warm::list_path();FILE *nw=fopen((lp.substr(0,lp.find_last_of('/'))+"/gfx-no-warm").c_str(),"rb");warm::enabled=!nw;if(nw)fclose(nw);}warm::start();
-    wtrack::enabled=false;state=State{};++desc_static_gen;memo_front_static_ok=false;memo_front_dyn_slots.clear();state.color.logic_op=3;state.color.alpha_func=8;for(unsigned i=0;i<8;i++)state.blend[i]={i,2,1,2,1,1,1};stats.reset();timing=XbgCpuTiming(timing_clock);pipeline_counts={};pipeline_before={};pipeline_tick=0;timing_active=false;timing_first=timing_last=0;live_profile_used=false;descriptor_detail=false;descriptor_timing=XbgDescriptorTiming{};descriptor_root=nullptr;draw_detail=false;draw_timing=XbgDrawTiming{};draw_root=nullptr;completed=0;last_attachment_trace=UINT64_MAX;sampler_mirror_clamp_enabled=VK_FALSE;failed=false;error_text[0]=0;initialized=true;
+    wtrack::enabled=false;state=State{};++desc_static_gen;memo_front_static_ok=false;memo_last_front=nullptr;++memo_mod_gen;state.color.logic_op=3;state.color.alpha_func=8;for(unsigned i=0;i<8;i++)state.blend[i]={i,2,1,2,1,1,1};stats.reset();timing=XbgCpuTiming(timing_clock);pipeline_counts={};pipeline_before={};pipeline_tick=0;timing_active=false;timing_first=timing_last=0;live_profile_used=false;descriptor_detail=false;descriptor_timing=XbgDescriptorTiming{};descriptor_root=nullptr;draw_detail=false;draw_timing=XbgDrawTiming{};draw_root=nullptr;completed=0;last_attachment_trace=UINT64_MAX;sampler_mirror_clamp_enabled=VK_FALSE;failed=false;error_text[0]=0;initialized=true;
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-sync-submit").c_str(),"rb");bool sync_submit=false;if(m){sync_submit=fgetc(m)=='1';fclose(m);}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-async-pool-reset").c_str(),"rb");poolreset::enabled=false;if(w){poolreset::enabled=fgetc(w)!='0';fclose(w);}else if(const char *e=getenv("DM_GFX_ASYNC_POOL_RESET"))poolreset::enabled=atoi(e)!=0;poolreset::start();xbg_logf("NVN async command pool reset=%d (marker gfx-async-pool-reset)",int(poolreset::enabled));}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-bindcache").c_str(),"rb");if(w){bind_cache_enabled=false;fclose(w);}}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-imgcache").c_str(),"rb");if(w){img_cache_enabled=false;fclose(w);}}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-pass-profile").c_str(),"rb");if(w){pass_prof_enabled=true;unsigned long long from=0,period=0,count=0;if(fscanf(w,"%llu %llu %llu",&from,&period,&count)>=2){pass_prof_next=from;pass_prof_period=period?period:1;if(count)pass_prof_until=from+count;}fclose(w);}}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-descmemo").c_str(),"rb");if(w){desc_memo_enabled=false;fclose(w);}xbg_logf("NVN descmemo enabled=%d",int(desc_memo_enabled));}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-dynpartial").c_str(),"rb");if(w){dyn_partial_enabled=false;fclose(w);}}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-xmemo").c_str(),"rb");if(w){xmemo_enabled=false;fclose(w);}xbg_logf("NVN cross-frame memo enabled=%d",int(xmemo_enabled));}{auto marker=[&](const char *name){FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+name).c_str(),"rb");int c=-1;if(w){c=fgetc(w);fclose(w);}return c;};persistent_fb_enabled=marker("/gfx-no-persistent-fb")<0;slot_pools_enabled=marker("/gfx-no-slot-pools")<0;readback_cached=marker("/gfx-readback-cached")=='1' || (marker("/gfx-readback-cached")<0 && getenv("DM_GFX_READBACK_CACHED") && *getenv("DM_GFX_READBACK_CACHED")=='1');texel_memo_enabled=marker("/gfx-no-texel-memo")<0;no_occlusion_queries=marker("/gfx-no-occlusion")=='1';samples_report_seen=false;open_occlusion=OpenOcclusion{};occlusion_queries_started=0;occlusion_batch_enabled=marker("/gfx-query-per-draw")!='1' && marker("/gfx-no-query-batch")<0;heavy_timestamps=marker("/gfx-heavy-timestamps")=='1';xbg_logf("NVN persistent framebuffers=%d slot command pools=%d cached readback=%d texel memo=%d (markers gfx-no-persistent-fb, gfx-no-slot-pools, gfx-readback-cached, gfx-no-texel-memo)",int(persistent_fb_enabled),int(slot_pools_enabled),int(readback_cached),int(texel_memo_enabled));}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-wtrack").c_str(),"rb");wtrack::marker=-1;if(w){wtrack::marker=fgetc(w)=='1'?1:0;fclose(w);}wtrack::enabled=wtrack::marker==1;}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-no-wtrack").c_str(),"rb");if(w){wtrack::enabled=false;wtrack::marker=0;fclose(w);}xbg_logf("NVN wtrack enabled=%d (markers gfx-no-wtrack, gfx-wtrack=0)",int(wtrack::enabled));}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-mutable-images").c_str(),"rb");no_mutable_images=true;if(w){no_mutable_images=fgetc(w)!='1';fclose(w);}xbg_logf("NVN mutable-format images=%d (marker gfx-mutable-images)",int(!no_mutable_images));}{FILE *w=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-mutable-test").c_str(),"rb");mutable_test=0;if(w){if(fscanf(w,"%u",&mutable_test)!=1)mutable_test=0;fclose(w);}if(mutable_test)xbg_logf("NVN mutable upgrade test every %u images (marker gfx-mutable-test)",mutable_test);}
      /* Android: no guest memory remapping probe. */
      {FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-pipe-stats").c_str(),"rb");if(m){fclose(m);pstat_props=reinterpret_cast<PFN_vkGetPipelineExecutablePropertiesKHR>(vkGetDeviceProcAddr(cfg.device,"vkGetPipelineExecutablePropertiesKHR"));
