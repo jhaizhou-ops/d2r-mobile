@@ -435,6 +435,7 @@ JNIEXPORT void JNICALL Java_com_xiaoboluo_d2r_DmActivity_nativeTouch(JNIEnv *env
     jint id[16]; jfloat x[16], y[16];
     if (n) { (*env)->GetIntArrayRegion(env, ids, 0, n, id); (*env)->GetFloatArrayRegion(env, xs, 0, n, x); (*env)->GetFloatArrayRegion(env, ys, 0, n, y); }
     for (int i = 0; i < n; i++) t[i] = (dm_touch){(uint32_t)id[i], x[i], y[i]};
+    { extern void dm_idle_note_input(void) __attribute__((weak)); static int prev_n = 0; if ((n > 0 || prev_n > 0) && dm_idle_note_input) dm_idle_note_input(); prev_n = n; }
     dm_touch_set(t, n);
 }
 
@@ -451,6 +452,7 @@ JNIEXPORT void JNICALL Java_com_xiaoboluo_d2r_DmActivity_nativePad(JNIEnv *env, 
         ++logged;
     }
     prev = (uint64_t)buttons;
+    { extern void dm_idle_note_input(void) __attribute__((weak)); static int64_t p_b=0; static int p_s[4]={0}; int ch=(buttons!=p_b||lx!=p_s[0]||ly!=p_s[1]||rx!=p_s[2]||ry!=p_s[3]); if((buttons||lx||ly||rx||ry||ch) && dm_idle_note_input){p_b=buttons;p_s[0]=lx;p_s[1]=ly;p_s[2]=rx;p_s[3]=ry;dm_idle_note_input();} }
     dm_pad_set((uint64_t)buttons, lx, ly, rx, ry);
 }
 
