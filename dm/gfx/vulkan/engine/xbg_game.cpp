@@ -3838,8 +3838,22 @@ void draw(int prim,int first,int count,const p_draw_idx *indexed,uint32_t instan
         if(y1>int64_t(p.height))y1=p.height;if(y1<y0)y1=y0;sc.offset.y=int32_t(y0);sc.extent.height=uint32_t(y1-y0);}
     if(!bc.has_sc || memcmp(&bc.sc,&sc,sizeof sc)){vkCmdSetScissor(c.command,0,1,&sc);bc.sc=sc;bc.has_sc=true;}else ++binds_skipped;
     if(use_fast_vb){
-        for(uint32_t i=0;i<fast_vb_n;i++){const auto &b=fast_vbs[i];if(bc.vb[b.binding]==b.buffer && bc.vbo[b.binding]==b.offset){++binds_skipped;continue;}
-            vkCmdBindVertexBuffers(c.command,b.binding,1,&b.buffer,&b.offset);bc.vb[b.binding]=b.buffer;bc.vbo[b.binding]=b.offset;}
+        VkBuffer run_bufs[16]; VkDeviceSize run_offs[16]; uint32_t run_first=0, run_cnt=0;
+        for(uint32_t i=0;i<fast_vb_n;i++){
+            const auto &b=fast_vbs[i];
+            if(bc.vb[b.binding]==b.buffer && bc.vbo[b.binding]==b.offset){
+                ++binds_skipped;
+                if(run_cnt){vkCmdBindVertexBuffers(c.command,run_first,run_cnt,run_bufs,run_offs);run_cnt=0;}
+                continue;
+            }
+            bc.vb[b.binding]=b.buffer; bc.vbo[b.binding]=b.offset;
+            if(run_cnt && b.binding==run_first+run_cnt){run_bufs[run_cnt]=b.buffer;run_offs[run_cnt]=b.offset;++run_cnt;}
+            else{
+                if(run_cnt)vkCmdBindVertexBuffers(c.command,run_first,run_cnt,run_bufs,run_offs);
+                run_first=b.binding;run_bufs[0]=b.buffer;run_offs[0]=b.offset;run_cnt=1;
+            }
+        }
+        if(run_cnt)vkCmdBindVertexBuffers(c.command,run_first,run_cnt,run_bufs,run_offs);
     }else{
         for(auto &b:vertex_buffers){VkDeviceSize off=b.second->offset;if(b.first<16 && bc.vb[b.first]==b.second->buffer && bc.vbo[b.first]==off){++binds_skipped;continue;}
             vkCmdBindVertexBuffers(c.command,b.first,1,&b.second->buffer,&off);if(b.first<16){bc.vb[b.first]=b.second->buffer;bc.vbo[b.first]=off;}}

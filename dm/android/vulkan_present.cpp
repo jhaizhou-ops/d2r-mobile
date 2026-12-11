@@ -496,3 +496,84 @@ extern "C" int dm_android_vk_initialize(const char *path,char *error,size_t byte
     shader_path=path;dm_vk_config config{};config.size=sizeof(config);config.game.size=sizeof(config.game);config.game.physical=physical;config.game.device=device;config.game.queue=queue;config.game.queue_family=family;config.game.enabled_core=features.features;config.game.enabled_shader_draw_parameters=draw.shaderDrawParameters;config.game.fence_timeout_ns=10000000000ull;config.game.shader_directory=shader_path.c_str();config.game.present=present;config.game.log=log_message;config.game.fatal=fatal;config.sampler_mirror_clamp_to_edge=mirror;config.has_window=has_window;config.display_hz=0; // Query actual display refresh in frontend; do not guess 60 Hz.
     int status=dm_vk_initialize(&config,error,bytes);if(!status)ready=true;else cleanup_initialization();return status;
 }
+
+// ── Smart Idle 30.0 FPS Power-Saver (<1ms instant condvar wakeup on any touch/gamepad input) ──
+#include <pthread.h>
+#include <sys/system_properties.h>
+namespace {
+pthread_mutex_t g_dm_idle_mu = PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t  g_dm_idle_cv;
+bool g_dm_idle_cv_ready = false;
+std::atomic<uint64_t> g_dm_idle_last_input_ns{0};
+std::atomic<int> g_dm_idle_active{0};
+
+inline uint64_t dm_idle_mono_ns() {
+    timespec ts{};
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return uint64_t(ts.tv_sec) * 1000000000ULL + uint64_t(ts.tv_nsec);
+}
+void dm_idle_init_locked() {
+    if (g_dm_idle_cv_ready) return;
+    pthread_condattr_t attr;
+    pthread_condattr_init(&attr);
+    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    pthread_cond_init(&g_dm_idle_cv, &attr);
+    pthread_condattr_destroy(&attr);
+    g_dm_idle_cv_ready = true;
+}
+}
+extern "C" void dm_idle_note_input(void) {
+    g_dm_idle_last_input_ns.store(dm_idle_mono_ns(), std::memory_order_relaxed);
+    if (g_dm_idle_active.load(std::memory_order_relaxed)) {
+        pthread_mutex_lock(&g_dm_idle_mu);
+        g_dm_idle_active.store(0, std::memory_order_relaxed);
+        if (g_dm_idle_cv_ready) pthread_cond_signal(&g_dm_idle_cv);
+        pthread_mutex_unlock(&g_dm_idle_mu);
+        vlog("[dm-idle] instant 0ms wakeup -> 60 FPS");
+    }
+}
+extern "C" int dm_idle_is_active(void) {
+    return g_dm_idle_active.load(std::memory_order_relaxed);
+}
+extern "C" void dm_idle_pace_after_present(double period_s) {
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *e = getenv("DM_IDLE_POWER_SAVE");
+        char prop[PROP_VALUE_MAX] = {0};
+        if (e && e[0] == '0' && !e[1]) enabled = 0;
+        else if (__system_property_get("debug.dm.idle_save", prop) > 0 && prop[0] == '0') enabled = 0;
+        else enabled = 1;
+    }
+    if (!enabled || period_s > 0.020) return;
+    static uint64_t presents = 0;
+    static uint64_t prev_present_ns = 0;
+    const uint64_t now = dm_idle_mono_ns();
+    if (++presents <= 600) {
+        if (presents == 1) g_dm_idle_last_input_ns.store(now, std::memory_order_relaxed);
+        prev_present_ns = now;
+        return;
+    }
+    const uint64_t last = g_dm_idle_last_input_ns.load(std::memory_order_relaxed);
+    if (now <= last || (now - last) < 5000000000ULL) {
+        prev_present_ns = now;
+        return;
+    }
+    pthread_mutex_lock(&g_dm_idle_mu);
+    dm_idle_init_locked();
+    const uint64_t last2 = g_dm_idle_last_input_ns.load(std::memory_order_relaxed);
+    if (now > last2 && (now - last2) >= 5000000000ULL) {
+        if (!g_dm_idle_active.exchange(1, std::memory_order_relaxed)) {
+            vlog("[dm-idle] 5s no input -> smart 30.0 FPS power-save (0ms touch wakeup armed)");
+        }
+        const uint64_t target_period_ns = 33333333ULL; // exact 30.0 FPS deadline
+        uint64_t until_ns = (prev_present_ns && now > prev_present_ns && (now - prev_present_ns) < 100000000ULL)
+            ? (prev_present_ns + target_period_ns)
+            : (now + target_period_ns);
+        if (until_ns > now) {
+            timespec ts{ time_t(until_ns / 1000000000ULL), long(until_ns % 1000000000ULL) };
+            pthread_cond_timedwait(&g_dm_idle_cv, &g_dm_idle_mu, &ts);
+        }
+    }
+    pthread_mutex_unlock(&g_dm_idle_mu);
+    prev_present_ns = dm_idle_mono_ns();
+}
