@@ -102,7 +102,7 @@ static uint64_t full_cap_value(void) {
 // 启动上限：真全屏时取屏幕比例下的出图尺寸，同时把它记成游戏窗口纹理的上限（游戏只接受不超过它的新值，见 dm_uiscreen.c）。
 // Startup cap: with true fullscreen the output size at the screen's aspect; it is also recorded as the game's window texture cap (the game only
 // accepts new values at or below it, see dm_uiscreen.c).
-static void cap_init(void) {
+static void cap_init(int notify) {
     pthread_mutex_lock(&g_cap_mutex);
     if (!atomic_load(&g_startup)) {
         uint64_t v = full_cap_value();
@@ -114,7 +114,9 @@ static void cap_init(void) {
         }
     }
     pthread_mutex_unlock(&g_cap_mutex);
-    update_res(0);
+    // 换屏时（front_android_set_window）要通知游戏：这里先把新尺寸记下了，之后那次 update_res(1) 看到没变就不会再通知
+    // On a screen change (front_android_set_window) the game must be notified: this call stores the new size first, so the update_res(1) after it would see no change and never notify
+    update_res(notify);
 }
 // 当前出图尺寸：真全屏 = 屏幕比例（短边 full_short_side）；不开真全屏 = 原规则（主机档 900 高，宽屏按屏幕比例放宽）。
 // 不超过启动上限（游戏只接受不超过它的新值）：展开 / 折叠换了更大的屏幕时等比缩进上限里，仍然铺满。
@@ -150,7 +152,7 @@ static void decide_full(void) {
     if (a <= 0 || !atomic_compare_exchange_strong(&g_decided, &exp, 1)) return;
     const char *e = getenv("DM_ANDROID_FULL");   // DM_ANDROID_FULL=0 关掉（退回全程 16:9 留边，同 iOS 的 DM_IPAD_FULL=0）
     enable_full((!e || *e != '0') && a < 16.0 / 9 - 0.01);
-    if (atomic_load(&g_full)) cap_init();
+    if (atomic_load(&g_full)) cap_init(0);
 }
 void front_android_set_window(void *win, int w, int h) {
     int ow = atomic_load(&g_screen_w), oh = atomic_load(&g_screen_h);
@@ -163,7 +165,7 @@ void front_android_set_window(void *win, int w, int h) {
     double a = landscape_aspect();
     const char *e = getenv("DM_ANDROID_FULL");
     enable_full((!e || *e != '0') && a < 16.0 / 9 - 0.01);
-    if (atomic_load(&g_full)) cap_init();
+    if (atomic_load(&g_full)) cap_init(1);
     update_res(1);
 }
 
