@@ -127,7 +127,9 @@ public final class TouchOverlay extends View {
         setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
     public void setSafeInsets(int leftPx, int rightPx, int bottomPx) {
-        safeLeft=leftPx/density; safeRight=rightPx/density; safeBottom=bottomPx/density;
+        float nl=leftPx/density, nr=rightPx/density, nb=bottomPx/density;
+        if (nl==safeLeft && nr==safeRight && nb==safeBottom) return;
+        safeLeft=nl; safeRight=nr; safeBottom=nb;
         resizeNative();
     }
     /** 仅在libdm加载且guest启动成功后开启；暂停时先取消触点。 | Enable only after libdm loads and the guest starts; disabling cancels first. */
@@ -176,6 +178,17 @@ public final class TouchOverlay extends View {
     private float viewH() { return viewHdp>0?viewHdp:getHeight()/density; }
     @Override protected void onSizeChanged(int w,int h,int oldw,int oldh) {
         cancelTouches(); resizeNative();
+        if (android.os.Build.VERSION.SDK_INT >= 29 && w > 0 && h > 0) {
+            float d = getResources().getDisplayMetrics().density;
+            int bandH = Math.min(h, Math.round(198f * d));
+            int edgeW = Math.min(w / 3, Math.round(112f * d));
+            int bottom = Math.max(bandH, h - Math.round(28f * d));
+            int top = Math.max(0, bottom - bandH);
+            java.util.List<android.graphics.Rect> rects = new java.util.ArrayList<>(2);
+            rects.add(new android.graphics.Rect(0, top, edgeW, bottom));
+            rects.add(new android.graphics.Rect(w - edgeW, top, w, bottom));
+            setSystemGestureExclusionRects(rects);
+        }
     }
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
@@ -220,16 +233,39 @@ public final class TouchOverlay extends View {
         if (!inputEnabled) return false;
         int action=e.getActionMasked(), index=e.getActionIndex();
         if (action==MotionEvent.ACTION_DOWN && android.os.Build.VERSION.SDK_INT < 30) requestUnbufferedDispatch(e);
-        if (action==MotionEvent.ACTION_DOWN || action==MotionEvent.ACTION_POINTER_DOWN) {
-            for (int s=0;s<16;++s) if (pointerIds[s]<0) {
-                pointerIds[s]=e.getPointerId(index); event(e,index,0,s); break;
-            }
+        if (action==MotionEvent.ACTION_DOWN) {
+            // Fresh gesture: release any leaked stale pointer slots from prior interrupted sequences.
+            for (int s=0;s<16;++s) if (pointerIds[s]>=0) { nativeEvent(2,s,lastX[s],lastY[s]); pointerIds[s]=-1; }
+            int pid=e.getPointerId(index);
+            pointerIds[0]=pid; event(e,index,0,0);
+        } else if (action==MotionEvent.ACTION_POINTER_DOWN) {
+            int pid=e.getPointerId(index), existing=slot(pid);
+            if (existing>=0) { event(e,index,1,existing); }
+            else for (int s=0;s<16;++s) if (pointerIds[s]<0) { pointerIds[s]=pid; event(e,index,0,s); break; }
         } else if (action==MotionEvent.ACTION_MOVE) {
-            for (int i=0;i<e.getPointerCount();++i) { int s=slot(e.getPointerId(i)); if (s>=0) event(e,i,1,s); }
+            int pc=e.getPointerCount();
+            // Auto-reacquire any live pointer whose slot was cleared by a transient cancel/inset so thumbs never go dead!
+            for (int i=0;i<pc;++i) {
+                int pid=e.getPointerId(i), s=slot(pid);
+                if (s>=0) { event(e,i,1,s); }
+                else for (int ns=0;ns<16;++ns) if (pointerIds[ns]<0) { pointerIds[ns]=pid; event(e,i,0,ns); break; }
+            }
+            // Reconcile any ghost slots no longer present in the live MotionEvent.
+            for (int s=0;s<16;++s) if (pointerIds[s]>=0) {
+                boolean alive=false;
+                for (int i=0;i<pc;++i) if (e.getPointerId(i)==pointerIds[s]) { alive=true; break; }
+                if (!alive) { nativeEvent(2,s,lastX[s],lastY[s]); pointerIds[s]=-1; }
+            }
         } else if (action==MotionEvent.ACTION_UP || action==MotionEvent.ACTION_POINTER_UP) {
             int s=slot(e.getPointerId(index)); if (s>=0) { event(e,index,2,s); pointerIds[s]=-1; }
-            if (action==MotionEvent.ACTION_UP) performClick();
-        } else if (action==MotionEvent.ACTION_CANCEL) cancelTouches();
+            if (action==MotionEvent.ACTION_UP) {
+                for (int k=0;k<16;++k) if (pointerIds[k]>=0) { nativeEvent(2,k,lastX[k],lastY[k]); pointerIds[k]=-1; }
+                performClick();
+            }
+        } else if (action==MotionEvent.ACTION_CANCEL) {
+            android.util.Log.i("dm-touch", "ACTION_CANCEL pointers=" + e.getPointerCount());
+            cancelTouches();
+        }
         publishRaw(); return true;
     }
     @Override public boolean performClick() { super.performClick(); return true; }

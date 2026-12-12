@@ -31,7 +31,7 @@ static dm_tc_scene scene;
    Panel stack reading (host dm_cursor.c dm_hud_stack_msg, shared with iOS / Mac): open non-resident panels, −1 when only the NPC dialog menu is open */
 int dm_hud_stack_msg(const char *act, const char *arg);
 static int hud_blocked;
-static touch_event queue[256];
+static touch_event queue[1024];
 static unsigned head, tail;
 static int ready, focused = 1, cancel, resizing, ui_drag;
 /* 窗口 dp（整屏，dm_android_touch_resize）与游戏视图矩形 dp（相对窗口左上角，dm_android_touch_view）；width/height 是视图尺寸，也就是 dm_tc 的坐标空间。
@@ -100,7 +100,12 @@ static void cancel_locked(void) {
 }
 void dm_android_touch_resize(float w, float h, float l, float r, float b) {
     if (!isfinite(w) || !isfinite(h) || w <= 0 || h <= 0) return;
+    float cl = fmaxf(0, l), cr = fmaxf(0, r), cb = fmaxf(0, b);
     pthread_mutex_lock(&lock);
+    if (ready && w == win_w && h == win_h && cl == safe_left && cr == safe_right && cb == safe_bottom) {
+        pthread_mutex_unlock(&lock);
+        return;
+    }
     /* w/h 仍是整屏窗口 dp（安全区也按整屏给）；dm_tc 的坐标空间是游戏视图矩形，由 dm_android_touch_view 给。
        w/h is still the whole window in dp (the safe area is given for the whole screen too); dm_tc's coordinate space is the game view
        rectangle, which dm_android_touch_view provides. */
@@ -142,12 +147,22 @@ void dm_android_touch_event(int phase, int slot, float x, float y) {
     if (phase < 0 || phase > 3 || slot < 0 || slot >= DM_TC_MAX_TOUCH || !isfinite(x) || !isfinite(y)) return;
     pthread_mutex_lock(&lock);
     if (focused) {
-        /* 溢出只取消，绝不遗留按住的摇杆/按键。 | Overflow cancels instead of leaving a stick/key held. */
-        if (tail - head == 256) { cancel = 1; head = tail = 0; }
-        /* Java 给的是窗口 dp：减视图原点换成 dm_tc 的视图坐标；真全屏下 y 可为负（视图上方那条只有 3D 的区域，点怪 / 点地照常，界面与控件点不到）。
-           Java gives window dp: subtract the view origin to get dm_tc's view coordinates; in true fullscreen y may be negative -- the 3D-only
-           strip above the view, where tapping monsters / ground still works but the UI and controls cannot be hit. */
-        else { queue[tail++ % 256] = (touch_event){phase, slot, x - vr_x, y - vr_y, now_ns() / 1e9}; }
+        /* Coalesce consecutive MOVE events for the same slot in-place so high-Hz unbuffered multi-touch NEVER overflows & drops touches. */
+        float vx = x - vr_x, vy = y - vr_y;
+        double ts = now_ns() / 1e9;
+        int merged = 0;
+        if (phase == 1) {
+            for (unsigned i = tail; i != head; ) {
+                --i;
+                touch_event *prev = &queue[i % 1024];
+                if (prev->phase != 1) break;
+                if (prev->slot == slot) { prev->x = vx; prev->y = vy; prev->time = ts; merged = 1; break; }
+            }
+        }
+        if (!merged) {
+            if (tail - head == 1024) { cancel = 1; head = tail = 0; }
+            else { queue[tail++ % 1024] = (touch_event){phase, slot, vx, vy, ts}; }
+        }
     }
     pthread_mutex_unlock(&lock);
 }
@@ -350,7 +365,7 @@ void dm_android_touch_step(uint64_t guest_now, uint64_t *buttons, int32_t *lx, i
        Attribute batch latches to each finger; slide cancellation revokes only that finger's quick tap. */
     uint64_t latched[DM_TC_MAX_TOUCH] = {0};
     while (head != tail) {
-        touch_event e = queue[head++ % 256];
+        touch_event e = queue[head++ % 1024];
         if (frontend) { fe_event_locked(&e); continue; }
         if (direct_event(&e) || (e.phase==0 && direct_begin(&e))) continue;
         dm_tc_finger *f = &tc.finger[e.slot];
