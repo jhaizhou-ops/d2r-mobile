@@ -89,14 +89,24 @@ static void default_3d_scale(unsigned short_side) {
     setenv("DM_3D_SCALE_DEFAULT", v, 1);   // 写「缺省档」不写 DM_3D_SCALE：后者压过自定义页的 3D 清晰度三档（hle_oe.c）| set the default level, not DM_3D_SCALE: that one overrides the Custom page's three 3D resolution levels (hle_oe.c)
     LOG("画面：出图短边 %u，3D 比例缺省 %s（自定义页「均衡」档；DM_3D_SCALE 覆盖）", short_side, v);
 }
+// 真全屏出图尺寸（屏幕比例）。宽不低于 1280：界面高有 720 下限，界面按 16:9 排版，宽不足 1280 时贴右边的东西（角色列表、区域名、小地图标签）出屏。
+// 只有比约 1.19:1 还方的屏（折叠屏内屏）会抬短边，此时出图可以高于屏幕原生像素（缩小显示）
+// The true-fullscreen output size (screen aspect). Width at least 1280: the UI height floors at 720 and the UI is laid out for 16:9, so below 1280 wide
+// anything anchored to the right edge (the character list, the area name, the minimap labels) falls off screen. Only screens squarer than about
+// 1.19:1 (foldable inner panels) raise the short side, and the output may then exceed the screen's native pixels (shown scaled down)
+static void full_size(int w, int h, double a, unsigned *rw, unsigned *rh) {
+    unsigned sh = full_short_side(w > h ? h : w), bw = (unsigned)(llround((double)sh * a / 8) * 8);
+    if (bw < 1280) { bw = 1280; sh = (unsigned)ceil(1280.0 / a); sh += sh & 1u; }
+    if (bw > 4096) bw = 4096;
+    *rw = bw; *rh = sh;
+}
 // 真全屏的启动值（也是游戏窗口纹理上限）：屏幕比例、短边见 full_short_side。
 // The startup value under true fullscreen (also the game's window texture cap): the screen aspect with a full_short_side short side.
 static uint64_t full_cap_value(void) {
     int w = atomic_load(&g_screen_w), h = atomic_load(&g_screen_h);
     double a = landscape_aspect();
     if (w <= 0 || h <= 0 || a <= 0) return 0;
-    unsigned short_side = full_short_side(w > h ? h : w);
-    unsigned bw = (unsigned)(llround((double)short_side * a / 8) * 8); if (bw > 4096) bw = 4096;
+    unsigned bw, short_side; full_size(w, h, a, &bw, &short_side);
     return (uint64_t)short_side << 32 | bw;
 }
 // 启动上限：真全屏时取屏幕比例下的出图尺寸，同时把它记成游戏窗口纹理的上限（游戏只接受不超过它的新值，见 dm_uiscreen.c）。
@@ -126,7 +136,7 @@ static void update_res(int notify) {
     double a = landscape_aspect();
     if (w <= 0 || h <= 0 || a <= 0) return;
     unsigned rw, rh;
-    if (atomic_load(&g_full)) { rh = full_short_side(w > h ? h : w); rw = (unsigned)(llround((double)rh * a / 8) * 8); }
+    if (atomic_load(&g_full)) full_size(w, h, a, &rw, &rh);
     else if (a > 16.0 / 9 + 0.01) { rh = 900; rw = (unsigned)(llround((double)rh * a / 8) * 8); }
     else { rw = 1600; rh = 900; }   // 窄屏且真全屏关着：原版 16:9 留边 | narrow screen with true fullscreen off: the original 16:9 with margins
     if (rw > 4096) { rw = 4096; rh = (unsigned)(llround(4096 / a / 2) * 2); }
