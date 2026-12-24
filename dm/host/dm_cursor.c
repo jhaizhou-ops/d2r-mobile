@@ -2678,6 +2678,14 @@ static void hud_stack_update(const char *act, const char *arg) {
         fprintf(stderr,"[hud] 面板栈 %s %s → %d\n",act,arg,g_hud_stack[slot].open);
     }
 }
+#ifdef __ANDROID__
+// 由界面消息处理函数发布。加载画面和嵌套面板不参与。
+// Published by the UI message handler. Loading and nested panels opt out.
+static _Atomic int pause_only;
+int dm_android_pause_only(void) {
+    return atomic_load(&pause_only) && dm_uiscreen_ingame();
+}
+#endif
 int dm_hud_stack_msg(const char *act, const char *arg) {
     hud_stack_update(act, arg);
     // NPC 对话菜单（交谈 / 交易…那一小列）不挡底栏：只开着它时底栏照常显示（否则 UIKit 层让开、露出游戏层那份底栏，难度格和回城书不见、腰带样子也变）。
@@ -2685,6 +2693,18 @@ int dm_hud_stack_msg(const char *act, const char *arg) {
     // The NPC dialog menu (the small column of Talk / Trade…) does not block the bottom bar: with only it open the bottom bar shows as usual (otherwise the UIKit layer yields and exposes the game layer's bottom bar; the difficulty cell and Tome of Town Portal disappear and the belt looks different too).
     // Encoded into the same number: dialog menu open with no other panel → -1 (the bottom bar does not yield, and navigation-mode hiding is waived)
     int n=0, dlg=0; for(int i=0;i<HUD_STACK_MAX;i++) { if(!strcmp(g_hud_stack[i].name,"NpcDialogPanel")||!strcmp(g_hud_stack[i].name,"ScrollSpeechPanel")) dlg|=g_hud_stack[i].open>0; else n+=g_hud_stack[i].open; }   // ScrollSpeechPanel = NPC 说话的滚动文字框（屏幕上方一小块），同样不挡底栏 | ScrollSpeechPanel = the scrolling text box of NPC speech (a small block at the top of the screen); it likewise does not block the bottom bar
+#ifdef __ANDROID__
+    int pause = 0;
+    if (n == 1 && !dlg) {
+        for (int i = 0; i < HUD_STACK_MAX; ++i) {
+            if (!g_hud_stack[i].open) continue;
+            const char *name = g_hud_stack[i].name;
+            pause = !strcmp(name, "PauseLayoutGarden") || !strcmp(name, "PauseLayout");
+            break;
+        }
+    }
+    atomic_store(&pause_only, pause);
+#endif
     if(!n && dlg) n=-1;
     return n;
 }

@@ -5,6 +5,8 @@
 package com.xiaoboluo.d2r;
 
 import android.app.Activity;
+import android.app.GameManager;
+import android.app.GameState;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.net.Uri;
@@ -54,6 +56,9 @@ import java.util.Set;
 public class DmActivity extends Activity implements SurfaceHolder.Callback, DisplayManager.DisplayListener {
     static native int nativeStart(String filesDir, String extDir, String romfsSrc, String lang);
     static native void nativeSurface(Object surface, int w, int h);
+    static native int nativeScene();
+    static native void nativeBack();
+    static native void nativeGameMode(boolean performance, boolean battery);
     static native void nativeRefresh(float hz);
     static native void nativeTouch(int n, int[] ids, float[] xs, float[] ys);
     static native void nativeFocus(int ev);
@@ -92,6 +97,7 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
     private boolean started;
     private boolean importing, savesTransferred;
     private boolean libraryLoaded;
+    private ResourcePolicy resourcePolicy;
     private boolean resumed;
     private boolean sharingLog;
     private DisplayManager displays;
@@ -101,6 +107,7 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        resourcePolicy = new ResourcePolicy(this);
         // 调试包：am start … --ez dmArtDump true 只把触屏控件底图写到 files/dm/artdump/ 就退出（dm/android/tools/art_compare.sh 用）
         // Debug builds: am start … --ez dmArtDump true only writes the touch control art to files/dm/artdump/ and exits (used by dm/android/tools/art_compare.sh)
         if (BuildConfig.DEBUG && getIntent().getBooleanExtra("dmArtDump", false)) {
@@ -330,6 +337,72 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
         }
     }
 
+    // 取值对应 jni_android.c 的 nativeScene。前端保留系统返回桌面的行为，仅在局内接管返回手势。
+    // Values match nativeScene in jni_android.c. The front end keeps Android's
+    // normal back-to-home behavior. Only an active run owns the Back gesture.
+    private static final int BACKGROUND = -1, BOOT = 0, LOADING = 1, MENU = 2, PANEL = 3, PLAY = 4;
+    private int lastScene = BACKGROUND;
+    private long loadDeadline;
+    private boolean fullyDrawn;
+    private final Runnable scenePoll = this::pollScene;
+    private Runnable unregisterBack;
+
+    private void pollScene() {
+        view.removeCallbacks(scenePoll);
+        if (!started || !resumed || bootFailure != 0) return;
+        int scene = nativeScene();
+        if (scene != BOOT && !fullyDrawn) {
+            fullyDrawn = true;
+            reportFullyDrawn();
+        }
+        boolean expired = scene == BOOT && android.os.SystemClock.uptimeMillis() >= loadDeadline;
+        publishScene(expired ? BACKGROUND : scene);
+        view.postDelayed(scenePoll, scene == BOOT && !expired ? 100 : 250);
+    }
+
+    private void publishScene(int scene) {
+        if (scene == lastScene) return;
+        lastScene = scene;
+        if (android.os.Build.VERSION.SDK_INT < 33) return;
+        if (scene >= PANEL && unregisterBack == null) {
+            android.window.OnBackInvokedDispatcher dispatcher = getOnBackInvokedDispatcher();
+            android.window.OnBackInvokedCallback callback = DmActivity::nativeBack;
+            dispatcher.registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
+            unregisterBack = () -> dispatcher.unregisterOnBackInvokedCallback(callback);
+        } else if (scene < PANEL && unregisterBack != null) {
+            unregisterBack.run();
+            unregisterBack = null;
+        }
+        GameManager manager = getSystemService(GameManager.class);
+        if (manager == null) return;
+        int mode = switch (scene) {
+            case BACKGROUND -> GameState.MODE_NONE;
+            case PLAY -> GameState.MODE_GAMEPLAY_INTERRUPTIBLE;
+            case MENU, PANEL -> GameState.MODE_CONTENT;
+            default -> GameState.MODE_UNKNOWN;
+        };
+        manager.setGameState(new GameState(scene == BOOT || scene == LOADING, mode));
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override public void onBackPressed() {
+        if (lastScene >= PANEL) nativeBack();
+        else super.onBackPressed();
+    }
+
+    private void stopSceneReporting() {
+        if (view != null) view.removeCallbacks(scenePoll);
+        publishScene(BACKGROUND);
+    }
+
+    private void updateGameMode() {
+        if (!libraryLoaded) return;
+        GameManager manager = getSystemService(GameManager.class);
+        int mode = manager == null ? GameManager.GAME_MODE_UNSUPPORTED : manager.getGameMode();
+        nativeGameMode(mode == GameManager.GAME_MODE_PERFORMANCE, mode == GameManager.GAME_MODE_BATTERY);
+    }
+
     private void startHost() {
         if (bootFailure != 0) { showBootFailure(); return; }
         if (started || importing || !resumed || !ensureFileAccess()) return;
@@ -377,6 +450,9 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
         File data = new File(downloads, "S2X/D2R Mobile/data"), earlier = new File(downloads, "data");
         if (!data.isDirectory() && earlier.isDirectory()) data = earlier;
         String src = data.getAbsolutePath();
+        updateGameMode();
+        loadDeadline = android.os.SystemClock.uptimeMillis() + 15000;
+        publishScene(BOOT);
         int result = nativeStart(getFilesDir().getAbsolutePath(), ext.getAbsolutePath(), src, Locale.getDefault().toLanguageTag());
         if (result < 0) {
             int resource = switch (result) {
@@ -391,6 +467,8 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
             showStartError(resource == 0 ? getString(R.string.dmAndroidStartFailed, result) : getString(resource)); return;
         }
         started = true;
+        resourcePolicy.resume();
+        pollScene();
         applyPadMode(PadInput.isPadMode());
         if (camSensor != null) camSensor.start(nativeCamSensor());
         // 越肩镜头的左右转按钮：盖在触屏层上面，只收按钮上的触摸。镜头可以在局中从「自定义」页打开（dm_cam.c dm_cam_mode），所以总是加上：
@@ -409,6 +487,8 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
     }
 
     private void showStartError(String message) {
+        resourcePolicy.pause();
+        stopSceneReporting();
         TextView t = new TextView(this);
         t.setText(message); t.setTextSize(20); t.setPadding(64, 64, 64, 64);
         setContentView(t);
@@ -615,12 +695,49 @@ public class DmActivity extends Activity implements SurfaceHolder.Callback, Disp
     @Override public void onDisplayAdded(int id) { updateRefresh(); }
     @Override public void onDisplayRemoved(int id) { updateRefresh(); }
     @Override public void onDisplayChanged(int id) { updateRefresh(); }
-    @Override protected void onResume() { super.onResume(); resumed = true; immersive(); startHost(); updateRefresh(); if (started) { nativeFocus(3); if (touchOverlay != null && bootFailure == 0) applyPadMode(PadInput.isPadMode()); if (camSensor != null) camSensor.start(nativeCamSensor()); if (camButtons != null) camButtons.start(); if (camThreats != null) camThreats.start(); } }
-    @Override protected void onPause() { resumed = false; if (camSensor != null) camSensor.stop(); if (camButtons != null) camButtons.stop(); if (camThreats != null) camThreats.stop(); if (inputDialog != null) inputDialog.dismiss(); releaseTouches(); PadInput.reset(); if (touchOverlay != null) touchOverlay.setInputEnabled(false); if (started) nativeFocus(0); super.onPause(); }
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        immersive();
+        if (started && bootFailure == 0) {
+            updateGameMode();
+            resourcePolicy.resume();
+            pollScene();
+            nativeFocus(3);
+            if (touchOverlay != null) applyPadMode(PadInput.isPadMode());
+            if (camSensor != null) camSensor.start(nativeCamSensor());
+            if (camButtons != null) camButtons.start();
+            if (camThreats != null) camThreats.start();
+        } else {
+            startHost();
+        }
+        updateRefresh();
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        stopSceneReporting();
+        resourcePolicy.pause();
+        if (camSensor != null) camSensor.stop();
+        if (camButtons != null) camButtons.stop();
+        if (camThreats != null) camThreats.stop();
+        if (inputDialog != null) inputDialog.dismiss();
+        releaseTouches();
+        PadInput.reset();
+        if (touchOverlay != null) touchOverlay.setInputEnabled(false);
+        if (started) nativeFocus(0);
+        super.onPause();
+    }
+
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (started) resourcePolicy.trim(level);
+    }
+
     @Override protected void onStart() { super.onStart(); if (started) nativeFocus(2); }
     @Override protected void onStop() { if (started) nativeFocus(1); com.xiaoboluo.d2r.widget.HeroWidgetProvider.requestUpdate(this); super.onStop(); }
     @Override protected void onDestroy() { if (displays != null) displays.unregisterDisplayListener(this); if (inputDialog != null) inputDialog.dismiss(); if (current.get() == this) current.clear(); super.onDestroy(); }
-    @Override public void onWindowFocusChanged(boolean f) { super.onWindowFocusChanged(f); if (f) immersive(); else releaseTouches(); }
+    @Override public void onWindowFocusChanged(boolean f) { super.onWindowFocusChanged(f); if (f) { immersive(); updateGameMode(); } else releaseTouches(); }
 
     @Override public void surfaceCreated(SurfaceHolder h) {}
     @Override public void surfaceChanged(SurfaceHolder h, int format, int w, int ht) {

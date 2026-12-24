@@ -14,6 +14,7 @@
 //   <internal dir>/save, temp        saves and temporary files
 #include "../host/dm.h"
 #include "../host/dm_input.h"
+#include "../host/dm_uiscreen.h"
 #include "../host/front.h"
 #include "../host/hle.h"
 #include <android/log.h>
@@ -22,6 +23,7 @@
 #include <errno.h>
 #include <jni.h>
 #include "vulkan_present.h"
+#include "game_mode.h"
 #include "touch_android.h"
 #include "front_android.h"
 #include "lifecycle_dispatch.h"
@@ -413,6 +415,31 @@ JNIEXPORT jint JNICALL Java_com_xiaoboluo_d2r_DmActivity_nativeCamHeading(JNIEnv
     (void)cls; float buf[4]; if ((*env)->GetArrayLength(env, out) < 4 || !dm_cam_map_heading(buf)) return 0;
     (*env)->SetFloatArrayRegion(env, out, 0, 4, buf); return 1; }
 JNIEXPORT void JNICALL Java_com_xiaoboluo_d2r_DmActivity_nativeCamTurn(JNIEnv *env, jclass cls, jfloat rad) { (void)env; (void)cls; dm_cam_turn(rad); }
+JNIEXPORT jint JNICALL Java_com_xiaoboluo_d2r_DmActivity_nativeScene(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    int dm_loadscreen_up(void);
+    if (!dm_android_vk_presented()) return 0;
+    if (dm_loadscreen_up()) return 1;
+    if (!dm_uiscreen_ingame()) return 2;
+    return dm_uiscreen_panel() ? 3 : 4;
+}
+
+JNIEXPORT void JNICALL Java_com_xiaoboluo_d2r_DmActivity_nativeBack(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    if (dm_uiscreen_ingame()) {
+        dm_android_touch_back();
+        dm_android_input_activity(0, 0, 0);
+    }
+}
+
+JNIEXPORT void JNICALL Java_com_xiaoboluo_d2r_DmActivity_nativeGameMode(
+        JNIEnv *env, jclass cls, jboolean performance, jboolean battery) {
+    (void)env; (void)cls;
+    enum dm_game_mode mode = battery ? DM_BATTERY : performance ? DM_PERFORMANCE : DM_DEFAULT;
+    if (mode != dm_android_game_mode()) LOG("Game mode: %s", battery ? "battery" : performance ? "performance" : "default");
+    dm_android_set_game_mode(mode);
+}
+
 JNIEXPORT void JNICALL Java_com_xiaoboluo_d2r_DmActivity_nativeRefresh(JNIEnv *env, jclass cls, jfloat hz) {
     (void)env; (void)cls;
     front_android_set_refresh(hz);
@@ -436,6 +463,7 @@ JNIEXPORT void JNICALL Java_com_xiaoboluo_d2r_DmActivity_nativeTouch(JNIEnv *env
     if (n) { (*env)->GetIntArrayRegion(env, ids, 0, n, id); (*env)->GetFloatArrayRegion(env, xs, 0, n, x); (*env)->GetFloatArrayRegion(env, ys, 0, n, y); }
     for (int i = 0; i < n; i++) t[i] = (dm_touch){(uint32_t)id[i], x[i], y[i]};
     dm_touch_set(t, n);
+    dm_android_input_activity(DM_INPUT_TOUCH, n > 0, n > 1);
 }
 
 // 实体手柄（Java PadInput.java）→ 宿主手柄状态。与触屏的虚拟手柄分开存，游戏取手柄时按键取或、摇杆触屏优先（hle_hid.c 的 fill）。
@@ -452,6 +480,7 @@ JNIEXPORT void JNICALL Java_com_xiaoboluo_d2r_DmActivity_nativePad(JNIEnv *env, 
     }
     prev = (uint64_t)buttons;
     dm_pad_set((uint64_t)buttons, lx, ly, rx, ry);
+    dm_android_input_activity(DM_INPUT_PAD, buttons || lx || ly || rx || ry, rx || ry);
 }
 
 // 手柄 / 触屏布局切换（对应 iOS 的 dm_padmode_request）：导入包的覆盖层不带那套布局时是 no-op。

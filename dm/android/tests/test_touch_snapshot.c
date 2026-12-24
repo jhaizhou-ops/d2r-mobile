@@ -66,6 +66,8 @@ int dm_swapskill_slot(int slot,int *charges) { (void)slot; *charges=0; return 0;
 int dm_ui_minimap_rect(float r[4]) { (void)r; return 0; }
 int dm_ui_map_is_full(void) { return 0; }
 int dm_cam_mode(void) { return 0; }
+int dm_drop_haptic_take(void) { return 0; }
+void front_android_drop_haptic(int tier) { (void)tier; unexpected_host_call(__func__); }
 int dm_cam_style(void) { return 0; }
 void dm_cam_tilt(float rad) { (void)rad; }
 void dm_cam_turn(float rad) { (void)rad; }
@@ -383,6 +385,25 @@ static void test_android_swap_release_cancel(void) {
 
 /* 从加载进入游戏、开关背包、只开NPC对话时，宿主面板模式必须各自正确。
  * Host panel mode must distinguish entering gameplay, opening/closing inventory and an NPC-dialog-only stack. */
+static void test_android_system_back(void) {
+    fixture(0);
+    dm_android_touch_uimsg("PanelManager","UnloadPanel","LoadScreenPanel");
+    queue_sample();
+    dm_android_touch_back();
+    REQUIRE((queue_sample() & (DM_BTN_PLUS | DM_BTN_B)) == DM_BTN_PLUS);
+    dm_android_touch_uimsg("PanelManager","OpenPanel","PlayerInventoryExpansionLayout");
+    REQUIRE(!(queue_sample() & (DM_BTN_PLUS | DM_BTN_B)));
+    dm_android_touch_back();
+    REQUIRE((queue_sample() & (DM_BTN_PLUS | DM_BTN_B)) == DM_BTN_B);
+    dm_android_touch_uimsg("PanelManager","UnloadPanel","PlayerInventoryExpansionLayout");
+    REQUIRE(!(queue_sample() & DM_BTN_B));
+    dm_android_touch_back();
+    dm_android_touch_focus(0);
+    queue_sample();
+    dm_android_touch_focus(1);
+    REQUIRE(!(queue_sample() & (DM_BTN_B | DM_BTN_PLUS)));
+}
+
 static void test_android_panel_observation(void) {
     fixture(0);
     dm_android_touch_uimsg(NULL,"UnloadPanel","LoadScreenPanel");
@@ -487,6 +508,7 @@ int main(void) {
     run_case("android_focus_cancel", test_android_focus_cancel);
     run_case("android_cancelled_latch", test_android_cancelled_latch);
     run_case("android_swap_release_cancel", test_android_swap_release_cancel);
+    run_case("android_system_back", test_android_system_back);
     run_case("android_panel_observation", test_android_panel_observation);
     printf("RESULT PASS cases=%u assertions=%u; game_quick_taps_10_of_10=NOT_TESTED\n", cases, checks);
     return 0;

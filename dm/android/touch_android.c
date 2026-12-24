@@ -33,6 +33,8 @@ int dm_hud_stack_msg(const char *act, const char *arg);
 static int hud_blocked;
 static touch_event queue[256];
 static unsigned head, tail;
+static int back_samples;
+static uint64_t back_button;
 static int ready, focused = 1, cancel, resizing, ui_drag;
 /* 窗口 dp（整屏，dm_android_touch_resize）与游戏视图矩形 dp（相对窗口左上角，dm_android_touch_view）；width/height 是视图尺寸，也就是 dm_tc 的坐标空间。
    没收到视图矩形时视图 = 整屏。 | Window dp (whole screen, dm_android_touch_resize) and the game view rectangle in dp (from the window's top-left corner,
@@ -89,6 +91,7 @@ static void init_locked(void) {
     ready = 1;
 }
 static void cancel_locked(void) {
+    back_samples = 0;
     dm_tc_cancel_all(&tc);
     if (ui_drag) dm_ui_drag_end();
     ui_drag = 0;
@@ -133,6 +136,18 @@ void dm_android_touch_tablet(int tablet) {
     tablet_layout = !!tablet; resizing = cancel = 1;
     pthread_mutex_unlock(&lock);
 }
+// 只在局内处理已确认的返回手势。战斗中 B 键是技能，所以用加号键打开菜单。切换场景时清除 B 键状态。
+// Consume committed Back gestures only inside a run. In combat B is a
+// skill, so use Plus to open the menu. Never carry B into a new scene.
+void dm_android_touch_back(void) {
+    pthread_mutex_lock(&lock);
+    if (focused && scene.game && !cancel) {
+        back_button = tc.navigation_mode ? DM_BTN_B : DM_BTN_PLUS;
+        back_samples = 4;
+    }
+    pthread_mutex_unlock(&lock);
+}
+
 void dm_android_touch_focus(int active) {
     pthread_mutex_lock(&lock);
     focused = !!active; cancel = 1; head = tail = 0;
@@ -434,6 +449,12 @@ void dm_android_touch_step(uint64_t guest_now, uint64_t *buttons, int32_t *lx, i
     if (tc.pointer_valid) dm_cursor_set_screen(tc.pointer_x,tc.pointer_y,width,height); else dm_cursor_clear();
     int active = 0; for (int i=0;i<DM_TC_MAX_TOUCH;++i) active |= tc.finger[i].active;
     dm_ui_hand_idle(!active && !tc.pulse_button && !dm_tc_pulse_pending(&tc) && !dm_cursor_pending() && !dm_ui_touch_active());
+    if (back_samples && scene.game && back_button == (tc.navigation_mode ? DM_BTN_B : DM_BTN_PLUS)) {
+        *buttons |= back_button;
+        --back_samples;
+    } else {
+        back_samples = 0;
+    }
     *buttons |= tc.buttons;
     for (int i=0;i<DM_TC_MAX_TOUCH;++i) *buttons |= latched[i];
     if (!*lx && !*ly) { *lx = tc.lx; *ly = tc.ly; }

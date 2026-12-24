@@ -14,6 +14,9 @@ void dm_android_vk_set_window(ANativeWindow *window);
  * shader_directory remains external, is copied internally, and must hold .xgs. */
 int dm_android_vk_initialize(const char *shader_directory,char *error,size_t bytes);
 int dm_android_vk_has_window(void);
+#ifdef __ANDROID__
+int dm_android_vk_presented(void);
+#endif
 #ifdef __cplusplus
 }
 #endif
