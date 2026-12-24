@@ -536,7 +536,7 @@ static void job_pump(uint8_t *b) {
         if (!r || *(uint32_t *)(r + 0xc) != 0) { job_stop("这颗符文的来源不见了", 1); return; }
         if (sr->kind == SRC_GRID) { uint8_t p[17] = {0x19}; uint32_t v[4] = { sr->id, (uint32_t)sr->x, (uint32_t)sr->y, (uint32_t)sr->page }; memcpy(p + 1, v, 16); send_pkt(b, p, 17); }
         else if (sr->kind == SRC_SHARED) { uint8_t p[13] = {0x46}; uint32_t v[3] = { sr->id, sr->unit, (uint32_t)sr->x | (uint32_t)sr->y << 16 }; memcpy(p + 1, v, 12); send_pkt(b, p, 13); }
-        else { static uint64_t fake[0x620 / 8]; fake[0x608 / 8] = r; ((void (*)(void *))(b + DA(0x39d724)))(fake); }   // 原版「成叠取 1 件到光标」（发 0x63 子命令 1、目的地 0） | The original game's "take 1 from a stack to the cursor" (sends 0x63 subcommand 1, destination 0)
+        else { static uint64_t fake[0x620 / 8]; fake[DF_ITEMW(0x608) / 8] = r; ((void (*)(void *))(b + DA(0x39d724)))(fake); }   // 原版「成叠取 1 件到光标」（发 0x63 子命令 1、目的地 0） | The original game's "take 1 from a stack to the cursor" (sends 0x63 subcommand 1, destination 0)
         g_job.rune = 0; g_job.st = 3; g_job.wait = 120;
         LOG("符文之语：第 %d 颗：从%s拿起（id %u%s）", g_job.k + 1, sr->kind == SRC_GRID ? (sr->page == PG_STASH ? "储藏箱格" : "背包格") : sr->kind == SRC_STACK ? "符文页成叠" : "共享仓库格", sr->id, sr->kind == SRC_STACK ? "，取 1 件" : ""); return; }
     case 3: {   // 等符文到光标上（成叠取出来的是新的一件，按手上那件认），到了就镶（0x28） | Wait for the rune to reach the cursor (one taken from a stack is a new item, identified by the item in hand); once there, socket it (0x28)
