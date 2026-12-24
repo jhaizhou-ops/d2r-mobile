@@ -26,6 +26,11 @@ int main(void) {
         uint64_t got = DA(cases[i].v34);
         if (got != cases[i].v35) { fprintf(stderr, "FAIL rev35 %s: got %#llx want %#llx\n", cases[i].what, (unsigned long long)got, (unsigned long long)cases[i].v35); return 1; }
     }
+    static const struct { uint64_t v34, v35; } fields[] = { { 0x66a4, 0x66bc }, { 0xee78, 0xee98 }, { 0xee7c, 0xee9c }, { 0xee88, 0xeea8 }, { 0xee8c, 0xeeac } };   // 渲染器对象字段 | renderer object fields
+    for (int i = 0; i < (int)(sizeof fields / sizeof *fields); i++) {
+        g_game_rev = 34; uint64_t a = DF_RENDER(fields[i].v34); g_game_rev = 35; uint64_t b = DF_RENDER(fields[i].v34);
+        if (a != fields[i].v34 || b != fields[i].v35) { fprintf(stderr, "FAIL renderer field %#llx: %#llx / %#llx\n", (unsigned long long)fields[i].v34, (unsigned long long)a, (unsigned long long)b); return 1; }
+    }
     if (g_reds) { fprintf(stderr, "FAIL: unexpected dm_log calls=%d\n", g_reds); return 1; }
     printf("t_port_1035 OK (%d offsets x 2 revs)\n", n);
     return 0;
