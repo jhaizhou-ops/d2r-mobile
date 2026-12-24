@@ -4,6 +4,9 @@
 // nn::oe (application operating environment): on the real device the console state is queried through the am/oe services; the host gives fixed state directly.
 // oe::Initialize is in hle_sdkinit.c, not here.
 // Environment switches: DM_OPMODE=0 handheld / 1 console (default 1, corresponding to the console-mode render profile); DM_LANG=language code (default zh-Hans).
+#ifdef __ANDROID__
+#include "../android/resource_policy.h"
+#endif
 #include "dm_cursor.h"
 #include "dm_port.h"
 #include "hle.h"
@@ -363,6 +366,25 @@ static void scale3d_tick(void) {
     // Dynamic level: 0 = configured value, k = the k-th table scale below the configured value
     int lv = atomic_load(&g_scale3d_level); float dyn = s3_level_scale(want_cfg, lv);
     if (s3g_on()) { float g = atomic_load(&g_s3g_scale); dyn = g > 0 && g < want_cfg ? g : want_cfg; }   // GPU 时间控制器（DM_3D_SCALE_GPU=1，鸿蒙缺省开）覆盖帧间隔档 | GPU-time controller (DM_3D_SCALE_GPU=1, on by default on HarmonyOS) overrides the frame-interval level
+#ifdef __ANDROID__
+    // 优先遵守已保存的画质模式、测试覆盖值和配置的下限。
+    // Keep saved quality mode, test overrides and the configured floor authoritative.
+    static int thermal_enabled = -1;
+    static float thermal_floor;
+    if (thermal_enabled < 0) {
+        const char *dynamic = getenv("DM_3D_SCALE_DYN"), *floor = getenv("DM_3D_SCALE_FLOOR");
+        thermal_enabled = !(dynamic && !strcmp(dynamic, "0")) && !getenv("DM_THERMAL_NOFALLBACK") && !getenv("DM_3D_SCALE");
+        thermal_floor = floor ? strtof(floor, NULL) : S3_FLOOR_DEF;
+    }
+    if (thermal_enabled && atomic_load(&g_3d_quality_mode) != 1) {
+        int thermal = dm_android_thermal_level();
+        if (thermal > 0) {
+            int max_level = s3_max_level(want_cfg, thermal_floor);
+            float cap = s3_level_scale(want_cfg, thermal < max_level ? thermal : max_level);
+            if (dyn > cap) dyn = cap;
+        }
+    }
+#endif
     float want = dm_nvn_ruler_truth() ? 1.0f : dyn;
     if (want == cur || !main || dm_nvn_frame_count() < 30) return;
     uintptr_t renderer = *(uintptr_t *)(main->base + DA(0x31e0848)); if (!renderer) return;

@@ -16,6 +16,9 @@
         android:isGame="true"
         android:allowBackup="false"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
+        <meta-data android:name="android.game_mode_config" android:resource="@xml/game_mode_config" />
+        <meta-data android:name="com.android.app.gamemode.performance.enabled" android:value="true" />
+        <meta-data android:name="com.android.app.gamemode.battery.enabled" android:value="true" />
         <activity
             android:name=".DmActivity"
             android:exported="true"

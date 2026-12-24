@@ -75,6 +75,7 @@ endforeach()
 
 set(ANDROID_SRCS
   ${CMAKE_CURRENT_SOURCE_DIR}/front_android.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/resource_policy.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/touch_android.c
   ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_present.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/compat/clonefile.c
@@ -102,7 +103,7 @@ target_include_directories(dmcore PUBLIC ${DM}/ios/Sources)
 # Same optimization level as the Makefile (-O1 -g); dm_android_compat.h force-included; -fno-strict-aliasing matches the host's habit of reading and writing guest memory under Apple clang's default behaviour
 set(DM_CFLAGS -O1 -g -Wall -Wno-unused-function -fno-strict-aliasing -include ${CMAKE_CURRENT_SOURCE_DIR}/compat/include/dm_android_compat.h)
 target_compile_options(dmcore PUBLIC $<$<COMPILE_LANGUAGE:C>:${DM_CFLAGS} -std=gnu17>)
-target_link_libraries(dmcore PUBLIC dm_vulkan_engine aaudio android log m dl)
+target_link_libraries(dmcore PUBLIC dm_vulkan_engine aaudio android nativewindow log m dl)
 
 # 命令行宿主：main.c 原样 | Command-line host: main.c as is
 add_executable(dmhost ${HOST}/main.c)

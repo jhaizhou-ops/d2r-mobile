@@ -20,6 +20,7 @@
 #include "../host/dm_uiscreen.h"
 #include "touch_android.h"
 #include "front_android.h"
+#include "game_mode.h"
 #include "../ios/Sources/dm_touch_game_state.h"
 #include <math.h>
 #include <pthread.h>
@@ -165,6 +166,16 @@ void front_android_set_window(void *win, int w, int h) {
     enable_full((!e || *e != '0') && a < 16.0 / 9 - 0.01);
     if (atomic_load(&g_full)) cap_init();
     update_res(1);
+}
+
+static _Atomic enum dm_game_mode game_mode;
+
+enum dm_game_mode dm_android_game_mode(void) {
+    return atomic_load_explicit(&game_mode, memory_order_relaxed);
+}
+
+void dm_android_set_game_mode(enum dm_game_mode mode) {
+    atomic_store_explicit(&game_mode, mode, memory_order_relaxed);
 }
 
 // UI 线程从当前 Display 读实际刷新率；0 表示未知，不冒充实测 60 Hz。

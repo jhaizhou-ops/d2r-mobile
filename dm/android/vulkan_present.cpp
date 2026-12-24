@@ -7,7 +7,13 @@
 #include "../gfx/xtrace.h"
 #include <android/log.h>
 #include <android/native_window.h>
+#ifdef __ANDROID__
+#include "game_mode.h"
+#include "pause_idle.h"
+#include "resource_policy.h"
+#else
 #include <dlfcn.h>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -27,6 +33,10 @@
 extern "C" double dm_present_period(void);
 // 错过上屏节拍的帧数（晚于「上次期望时刻 + 周期」2 ms 以上）；自适应出图档按它降档 / 试升
 // Frames that missed their display slot (more than 2 ms later than "previous desired time + period"); the adaptive present tier steps down / probes up by it
+#ifdef __ANDROID__
+static std::atomic<bool> presented{false};
+extern "C" int dm_android_vk_presented() { return presented.load(std::memory_order_relaxed); }
+#endif
 static std::atomic<uint64_t> dm_present_late{0};
 extern "C" uint64_t dm_present_late_count(void){return dm_present_late.load(std::memory_order_relaxed);}
 namespace {
@@ -189,12 +199,37 @@ void cleanup_initialization(){
     destroy_swap();if(device)vkDestroyDevice(device,nullptr);device=VK_NULL_HANDLE;queue=VK_NULL_HANDLE;
     if(instance)vkDestroyInstance(instance,nullptr);instance=VK_NULL_HANDLE;physical=VK_NULL_HANDLE;
 }
-// 刷新率投票：App 不投票时，安卓（MIUI）让这个表面跑 60 Hz，尽管屏和系统设置都允许 120。投 120 Hz 不改 60 帧的出图节奏（nvn_pace_hz），
-// 但赶不上 16.7 ms 的那一帧在屏上停 25 ms 而不是 33.3 ms。标记 gfx-frame-rate = N（Hz；0 = 不投票）。
-// Frame-rate vote: without a vote from the app, Android (MIUI) runs this surface at 60 Hz although the panel and the system
-// setting allow 120. A 120 Hz vote keeps the 60 fps present pacing (nvn_pace_hz), but a frame that misses 16.7 ms stays on
-// screen for 25 ms instead of 33.3. Marker gfx-frame-rate = N (Hz; 0 = no vote).
+// gfx-frame-rate 标记覆盖自动选择，零表示不请求刷新率。
+// The gfx-frame-rate marker overrides automatic selection (zero disables voting).
 float frame_rate_vote=120;
+#ifdef __ANDROID__
+bool explicit_vote;
+float applied_vote;
+std::atomic<int64_t> last_input_ms{-10000}, last_precision_ms{-10000};
+
+int64_t monotonic_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+void update_frame_rate() {
+    float rate = frame_rate_vote;
+    // 遵循出图节奏和玩家的省电设置。宿主启动前，不在渲染线程读取玩家偏好。
+    // Follow the paced output, including the player's eco setting. Avoid loading
+    // player preferences from the render thread before the host has started.
+    if (!explicit_vote) {
+        const auto now = monotonic_ms();
+        rate = dm_display_vote(dm_android_game_mode(), dm_present_period() >= 0.030,
+            dm_android_thermal_level(), now - last_input_ms.load(std::memory_order_relaxed),
+            now - last_precision_ms.load(std::memory_order_relaxed));
+    }
+    if (rate == applied_vote) return;
+    applied_vote = rate;
+    int result = ANativeWindow_setFrameRateWithChangeStrategy(active, rate,
+        ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT, ANATIVEWINDOW_CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS);
+    vlog("Frame rate vote %.0f Hz result=%d", double(rate), result);
+}
+#endif
 // 按游戏输出尺寸出图：窗口缓冲设成游戏输出的尺寸（2000×900），由显示硬件放大到屏幕，呈现端只做 1:1 拷贝，不再每帧清屏、
 // 用 GPU 按最近邻放大到 2712×1220。分辨率不变，最后一步放大从 GPU 移到显示控制器（滤波也更平滑）。标记 gfx-present-native = 0 关。
 // Present at the game's output size: the window's buffers take the game's output size (2000x900) and the display hardware
@@ -210,12 +245,17 @@ int native_w=0,native_h=0;
 int create_surface(){
     destroy_swap();native_w=native_h=0;
     {std::lock_guard<std::mutex> lock(window_mutex);if(!desired)return VK_NOT_READY;active=desired;ANativeWindow_acquire(active);active_generation=generation;}
+#ifdef __ANDROID__
+    applied_vote = 0;
+    update_frame_rate();
+#else
     if(frame_rate_vote>0){
         // 运行时查询API，系统拒绝投票不会中止Vulkan初始化。 | Resolve the API at runtime; a refused vote does not abort Vulkan initialization.
         static auto set_rate=[]{void *lib=dlopen("libnativewindow.so",RTLD_NOW);return reinterpret_cast<int32_t(*)(ANativeWindow*,float,int8_t)>(lib?dlsym(lib,"ANativeWindow_setFrameRate"):nullptr);}();
         int fr=set_rate?set_rate(active,frame_rate_vote,ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT):-1;
         vlog("Frame rate vote %.0f Hz result=%d (marker gfx-frame-rate; display request, not FPS)",double(frame_rate_vote),fr);
     }
+#endif
     VkAndroidSurfaceCreateInfoKHR ci{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};ci.window=active;
     VkResult r=vkCreateAndroidSurfaceKHR(instance,&ci,nullptr,&surface);if(r)return r;
     if(!device)return 0;VkBool32 supported=VK_FALSE;r=vkGetPhysicalDeviceSurfaceSupportKHR(physical,family,surface,&supported);if(r||!supported)return r?r:VK_ERROR_FEATURE_NOT_PRESENT;return 0;
@@ -321,6 +361,9 @@ int present(void*,void*,VkImage source,VkFormat source_format,uint32_t width,uin
         if(r==VK_ERROR_SURFACE_LOST_KHR){uint64_t bad=active_generation;destroy_swap();wait_window_change(bad);continue;}
         if(r)return r;swap_dirty=true;
     }
+#ifdef __ANDROID__
+    update_frame_rate();
+#endif
     if(swap_dirty){
         if((r=vkQueueWaitIdle(queue)))return r;
         r=VkResult(create_swap());
@@ -392,7 +435,12 @@ int present(void*,void*,VkImage source,VkFormat source_format,uint32_t width,uin
 #endif
     XTRACE_BEGIN("dm-queue-present");VkResult pr=vkQueuePresentKHR(queue,&pi);XTRACE_END();
 #ifndef __OHOS__
-    if(pr==VK_SUCCESS||pr==VK_SUBOPTIMAL_KHR)dt_poll_past_timing(swapchain);
+    if (pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR) {
+#ifdef __ANDROID__
+        presented.store(true, std::memory_order_relaxed);
+#endif
+        dt_poll_past_timing(swapchain);
+    }
 #endif
     // 呈现失败时先排空，拆除路径要求队列空闲。
     // Drain a failed present before teardown, which requires an idle queue.
@@ -408,6 +456,21 @@ int present(void*,void*,VkImage source,VkFormat source_format,uint32_t width,uin
     }
 }
 }
+#ifdef __ANDROID__
+static PauseIdle pause_idle;
+extern "C" int dm_android_pause_only(void);
+extern "C" void dm_android_pause_pace(int eco) {
+    const int transition = pause_idle.pace(eco && dm_android_game_mode() != DM_PERFORMANCE
+                                          && dm_android_pause_only());
+    if (transition) vlog("Pause idle %s", transition > 0 ? "enter" : "exit");
+}
+extern "C" void dm_android_input_activity(unsigned source, int down, int precision) {
+    pause_idle.input(source, down);
+    const auto now = monotonic_ms();
+    last_input_ms.store(now, std::memory_order_relaxed);
+    if (precision) last_precision_ms.store(now, std::memory_order_relaxed);
+}
+#endif
 extern "C" void dm_android_vk_set_window(ANativeWindow *window){if(window)ANativeWindow_acquire(window);{std::lock_guard<std::mutex> l(window_mutex);if(desired)ANativeWindow_release(desired);desired=window;++generation;}window_cv.notify_all();}
 extern "C" int dm_android_vk_has_window(){return has_window(nullptr);}
 extern "C" int dm_android_vk_initialize(const char *path,char *error,size_t bytes){
@@ -425,7 +488,14 @@ extern "C" int dm_android_vk_initialize(const char *path,char *error,size_t byte
     if(ready||!path||!*path)return fail("Initialization requires an external shader directory and an uninitialized renderer",VK_ERROR_INITIALIZATION_FAILED);
     // 每次初始化从缺省的 120 Hz 重新读标记。 | Each initialization starts again from the 120 Hz default before the marker.
     frame_rate_vote=120;
-    {std::string dir=path;size_t cut=dir.find_last_of('/');if(FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-frame-rate").c_str(),"rb")){float v=0;frame_rate_vote=fscanf(m,"%f",&v)==1 && v>=0 && v<=240?v:0;fclose(m);}}
+#ifdef __ANDROID__
+    explicit_vote = false;
+#endif
+    {std::string dir=path;size_t cut=dir.find_last_of('/');if(FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-frame-rate").c_str(),"rb")){
+#ifdef __ANDROID__
+        explicit_vote = true;
+#endif
+        float v=0;frame_rate_vote=fscanf(m,"%f",&v)==1 && v>=0 && v<=240?v:0;fclose(m);}}
 
     VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.pApplicationName="dm-android";ai.apiVersion=VK_API_VERSION_1_1;
     const char *ext[]={VK_KHR_SURFACE_EXTENSION_NAME,VK_KHR_ANDROID_SURFACE_EXTENSION_NAME};VkInstanceCreateInfo ic{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};ic.pApplicationInfo=&ai;ic.enabledExtensionCount=2;ic.ppEnabledExtensionNames=ext;VkResult r=vkCreateInstance(&ic,nullptr,&instance);if(r)return fail("vkCreateInstance",r);

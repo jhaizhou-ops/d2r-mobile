@@ -4,6 +4,10 @@
 #include "xbg_game_internal.h"
 #include "xbg_cpu_timing.h"
 #include "xbg_completion_wait.h"
+#ifdef __ANDROID__
+#include "../../../android/resource_policy.h"
+#include "../../../android/memory_policy.h"
+#endif
 #ifdef DM_COMPLETION_WAIT_SELFTEST
 extern "C" int xbg_completion_wait_selftest(char *report,size_t bytes);
 #endif
@@ -1266,7 +1270,7 @@ bool tex_dirty=false;uint64_t tex_dirty_tracked=0,tex_dirty_checks=0,tex_dirty_c
 // starts over.
 namespace vcache {
 bool enabled=false;uint64_t hits=0,hit_bytes=0,fills=0,fill_bytes=0,refills=0,volatiles=0,untracked=0,flushes=0;
-constexpr size_t min_bytes=256;constexpr VkDeviceSize budget=64ull<<20;constexpr uint64_t volatile_window=8,retry_after=600;
+constexpr size_t min_bytes=256;VkDeviceSize budget=64ull<<20;constexpr uint64_t volatile_window=8,retry_after=600;
 enum State:uint8_t{EMPTY,CACHED,VOLATILE,UNTRACKED};
 struct Entry{Buffer buffer;uint64_t stamp=0,filled=0,retry=0;State state=EMPTY;};
 struct KeyHash{size_t operator()(const std::pair<uint64_t,uint64_t> &k)const{uint64_t x=k.first*0x9E3779B97F4A7C15ull^k.second*0xC2B2AE3D27D4EB4Full;return size_t(x^(x>>29));}};
@@ -1472,6 +1476,16 @@ void release(VkDeviceMemory mem, const Alloc &a) {
     }
 }
 
+#ifdef __ANDROID__
+void release_empty() {
+    slabs.erase(std::remove_if(slabs.begin(), slabs.end(), [](const auto &slab) {
+        if (slab->live) return false;
+        vkFreeMemory(cfg.device, slab->mem, nullptr);
+        return true;
+    }), slabs.end());
+}
+#endif
+
 void shutdown() {
     for (auto &sp : slabs) if (sp->mem) vkFreeMemory(cfg.device, sp->mem, nullptr);
     slabs.clear();
@@ -1674,7 +1688,7 @@ struct UpDiff{
 std::map<uint64_t,UpDiff> up_diffs;uint64_t up_diff_clock=0,up_diff_bytes=0;std::map<uint64_t,unsigned> up_diff_seen;
 // Byte budget of the differential state (src + src_new + out of every slot) and the size of the re-upload counter map.
 // 差分状态的字节预算（所有槽的 src + src_new + out 之和），以及重传计数表的条目上限。
-constexpr uint64_t up_diff_budget=64ull*1024*1024;constexpr size_t up_diff_seen_max=4096;
+uint64_t up_diff_budget=64ull*1024*1024;constexpr size_t up_diff_seen_max=4096;
 size_t up_diff_size(const UpDiff &d){return d.src.size()+d.src_new.size()+d.out.size();}
 void upload_cache_release(){up_diffs.clear();up_diff_bytes=0;up_diff_seen.clear();up_linear.release();up_blocks.release();}
 void invalidate_cpu_range(uint64_t address,uint64_t bytes){CPU_SCOPE(CpuWrite);
@@ -2391,7 +2405,7 @@ struct FastKeyHash{size_t operator()(const std::vector<uint32_t> &v)const{uint64
 std::unordered_map<std::vector<uint32_t>,VkPipeline,FastKeyHash> pipeline_fast;bool pipeline_fast_enabled=true;uint64_t pipeline_fast_hits=0;
 bool pipe_memo_valid=false;   // the previous draw's pipeline (pipe_memo_key below); cleared wherever pipeline_fast drops entries
 uint64_t pipeline_tick=0;
-constexpr size_t pipeline_object_limit=4096; // field scenes exceed 256 live pipelines; eviction+rebuild caused 100ms+ hitches
+size_t pipeline_object_limit=4096; // 野外场景会用到超过 256 条管线，淘汰再重建曾导致超过 100 毫秒的卡顿。 | field scenes exceed 256 live pipelines; eviction+rebuild caused 100ms+ hitches
 struct PipelineLease {
     VkPipeline pipeline{};bool transient=false;
     ~PipelineLease(){if(transient && pipeline){VkPipeline p=pipeline;retire_handle([p]{vkDestroyPipeline(cfg.device,p,nullptr);});}}
@@ -2771,7 +2785,10 @@ void pipeline_lookup(PipelineLease &out,const XbgPipelineKey &key,bool cacheable
         if(pipe_stats)pstat_log(out.pipeline);uint64_t dt=timing_clock()-t0;if(dt>=compile_ns)++pipelines_unsaved;++warm::creates;warm::create_ns+=dt;++hud::pipelines;hud::pipeline_ns+=dt;warm::create_max_ns=std::max(warm::create_max_ns,dt);if(cacheable)warm::record(*graphics,key);}
     else{uint64_t t0=timing_clock();VkComputePipelineCreateInfo cc=*compute;if(pipe_stats)cc.flags|=VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;const std::string shader_key=pipeguard::compute_key(state.shader[5]->key);pipeguard::begin(shader_key);const VkResult made=vkCreateComputePipelines(cfg.device,pipeline_cache,1,&cc,nullptr,&out.pipeline);pipeguard::end(shader_key,made==VK_SUCCESS);if(made!=VK_SUCCESS){char why[64];snprintf(why,sizeof why,"failed to build (result=%d)",int(made));pipeguard::record(shader_key,why);out.pipeline=VK_NULL_HANDLE;out.transient=true;return;}++pipelines_unsaved;++hud::pipelines;hud::pipeline_ns+=timing_clock()-t0;if(pipe_stats)pstat_log(out.pipeline);}
     if(!cacheable){out.transient=true;return;}
-    if(pipeline_objects.size()==pipeline_object_limit){
+    // 内存压力使上限低于当前用量时，每插入一项最多淘汰两项，把回收工作分摊到后续未命中时。
+    // If pressure lowered the budget below the current size, retire at most
+    // two entries per insertion to spread reclamation across future misses.
+    for (unsigned evicted = 0; evicted < 2 && pipeline_objects.size() >= pipeline_object_limit; ++evicted) {
         // All prior draws/dispatches waited their fence. This lookup occurs
         // before binding the current pipeline; no retained entry is in flight.
         auto oldest=std::min_element(pipeline_objects.begin(),pipeline_objects.end(),[](const auto &a,const auto &b){return a.second.last_used<b.second.last_used;});
@@ -4774,7 +4791,68 @@ extern "C" int xbg_legacy_wait(uint64_t fence,uint64_t timeout){
     return fence<=completed;
 }
 extern "C" void xbg_legacy_finish(){gfx_drain();std::lock_guard<std::recursive_mutex> lock(mutex);need(initialized,"Queue finish before Vulkan initialization");++perf.why_finish;complete_all();VK(vkQueueWaitIdle(cfg.queue));}
-static void xbg_present_texture_now(const win_t *window,const tex_t *texture){std::lock_guard<std::recursive_mutex> lock(mutex);preflight_cpu_reads();{SiteScope site(SITE_PRESENT);cur_op=61;TimingRoot timing_root;CPU_SCOPE(Other);need(initialized&&cfg.present,"Game presentation callback not installed");uint64_t present_begin=timing_clock();Image &im=get_image(texture,false);need(im.gpu_written,"Game tried to present a texture never rendered");Commands c;im.transition(c.command,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);c.finish();submit_slots(false);int r;{CPU_SCOPE(Present);r=cfg.present(cfg.userdata,window->native,im.image,im.fmt,im.width,im.height,window->crop,window->interval);}if(r)xbg_fatalf("Game presentation failed: %d",r);++stats.presents;if(pass_prof_enabled && stats.presents.load()==pass_prof_frame)xbg_logf("NVN GPASS boundary frame=%llu slots=%u skipped_slots=%u reserved_queries=%u max_queries=%u max_slots=%u",(unsigned long long)pass_prof_frame,pass_prof_slots,pass_prof_skipped_slots,pass_prof_queries,pass_prof_query_limit,pass_prof_slot_limit);perf.present_cpu_ns+=timing_clock()-present_begin;perf_frame();if(provenance_file && stats.presents.load()>=provenance.target)provenance_close("END");if(capture.trace && stats.presents==capture.frame){capture_log("END frame=%llu events=%u bytes=%llu presentedSerial=%llu image=%p",(unsigned long long)capture.frame,capture.events,(unsigned long long)capture.bytes,(unsigned long long)texture->serial,(void*)im.image);fclose(capture.trace);capture.trace=nullptr;capture.active=false;xbg_logf("NVN one-frame capture complete frame=%llu events=%u bytes=%llu",(unsigned long long)capture.frame,capture.events,(unsigned long long)capture.bytes);}}timing_boundary();}
+#ifdef __ANDROID__
+namespace {
+std::atomic<bool> budget_supported{false};
+std::atomic<bool> trim_requested{false};
+DmMemoryPolicy memory_policy;
+
+void update_memory_budget() {
+    const bool trim = trim_requested.exchange(false, std::memory_order_relaxed);
+    const auto now = std::chrono::steady_clock::now();
+    const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
+    if (!trim && seconds == memory_policy.last_check) return;
+    if (trim) memory_policy.trim(seconds);
+    if (budget_supported.load(std::memory_order_relaxed) && seconds >= memory_policy.next_query) {
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+        VkPhysicalDeviceMemoryProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
+        props.pNext = &budget;
+        vkGetPhysicalDeviceMemoryProperties2(cfg.physical, &props);
+        double max_ratio = 0;
+        for (uint32_t i = 0; i < props.memoryProperties.memoryHeapCount; ++i) {
+            if (!(props.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) ||
+                budget.heapBudget[i] == 0) continue;
+            max_ratio = std::max(max_ratio, double(budget.heapUsage[i]) / double(budget.heapBudget[i]));
+        }
+        memory_policy.gpu_sample(max_ratio, seconds);
+    }
+    const bool old = memory_policy.reduced;
+    const bool reduced = memory_policy.update(seconds);
+    if (!trim && reduced == old) return;
+    up_diff_budget = vcache::budget = (reduced ? 16ull : 64ull) << 20;
+    pipeline_object_limit = reduced ? 2048 : 4096;
+    if (reduced) {
+        upload_cache_release();
+        imgpool::release_empty();
+        if (vcache::arena_bytes() > vcache::budget) vcache::flush();
+    }
+    xbg_logf("Android cache pressure reduced=%d trim=%d upload_budget_mib=%llu pipeline_limit=%zu",
+             int(reduced), int(trim), (unsigned long long)(up_diff_budget >> 20), pipeline_object_limit);
+}
+}
+extern "C" void dm_android_set_budget_supported(int enabled) {
+    budget_supported.store(enabled != 0, std::memory_order_relaxed);
+}
+
+extern "C" void dm_android_trim_caches() {
+    trim_requested.store(true, std::memory_order_relaxed);
+    // 游戏暂停时 Activity 工作线程可以释放共享缓存。渲染等待窗口时不能阻塞生命周期线程。
+    // The Activity worker can release shared caches while the game is paused.
+    // A render blocked on its window must never stall the lifecycle thread.
+    std::unique_lock<std::recursive_mutex> lock(mutex, std::try_to_lock);
+    if (!lock || !initialized || failed) return;
+    up_diffs.clear();
+    up_diff_seen.clear();
+    up_diff_bytes = 0;
+    imgpool::release_empty();
+}
+#endif
+
+static void xbg_present_texture_now(const win_t *window,const tex_t *texture){std::lock_guard<std::recursive_mutex> lock(mutex);
+#ifdef __ANDROID__
+    update_memory_budget();
+#endif
+preflight_cpu_reads();{SiteScope site(SITE_PRESENT);cur_op=61;TimingRoot timing_root;CPU_SCOPE(Other);need(initialized&&cfg.present,"Game presentation callback not installed");uint64_t present_begin=timing_clock();Image &im=get_image(texture,false);need(im.gpu_written,"Game tried to present a texture never rendered");Commands c;im.transition(c.command,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);c.finish();submit_slots(false);int r;{CPU_SCOPE(Present);r=cfg.present(cfg.userdata,window->native,im.image,im.fmt,im.width,im.height,window->crop,window->interval);}if(r)xbg_fatalf("Game presentation failed: %d",r);++stats.presents;if(pass_prof_enabled && stats.presents.load()==pass_prof_frame)xbg_logf("NVN GPASS boundary frame=%llu slots=%u skipped_slots=%u reserved_queries=%u max_queries=%u max_slots=%u",(unsigned long long)pass_prof_frame,pass_prof_slots,pass_prof_skipped_slots,pass_prof_queries,pass_prof_query_limit,pass_prof_slot_limit);perf.present_cpu_ns+=timing_clock()-present_begin;perf_frame();if(provenance_file && stats.presents.load()>=provenance.target)provenance_close("END");if(capture.trace && stats.presents==capture.frame){capture_log("END frame=%llu events=%u bytes=%llu presentedSerial=%llu image=%p",(unsigned long long)capture.frame,capture.events,(unsigned long long)capture.bytes,(unsigned long long)texture->serial,(void*)im.image);fclose(capture.trace);capture.trace=nullptr;capture.active=false;xbg_logf("NVN one-frame capture complete frame=%llu events=%u bytes=%llu",(unsigned long long)capture.frame,capture.events,(unsigned long long)capture.bytes);}}timing_boundary();}
 extern "C" void xbg_legacy_read_texels(const tex_t *t,unsigned level,unsigned layer,const NVNcopyRegion *r,uint8_t *dst,size_t row,size_t image){gfx_drain();std::lock_guard<std::recursive_mutex> lock(mutex);preflight_cpu_reads();need(t&&r&&dst,"Invalid ReadTexels arguments");auto found=images.find(t->serial);if(found==images.end() || !found->second->gpu_written){int bw,bh,bpp=nvn_fmt_bpb(t->d.format,&bw,&bh);need(bpp && r->xoffset==0 && r->yoffset==0 && r->zoffset==0 && r->depth==1 && uint32_t(r->width)==std::max(1u,t->d.width>>level) && uint32_t(r->height)==std::max(1u,t->d.height>>level),"CPU ReadTexels partial region unsupported");need(!(t->d.flags&0x10),"Linear CPU ReadTexels not implemented");need(nvn_deswizzle(&t->d,level,layer,t->mem,dst,row)==0,"ReadTexels deswizzle failed");}
     else{p_copy_b2t p{};p.src=uint64_t(dst);p.tex=t;p.has_view=1;p.view.set_levels=p.view.set_layers=1;p.view.base_level=level;p.view.nlevels=1;p.view.min_layer=layer;p.view.nlayers=1;p.r=*r;int64_t old=state.copy_stride,old_image=state.copy_image_stride;state.copy_stride=row;state.copy_image_stride=image;copy_texture_buffer(p,true);state.copy_stride=old;state.copy_image_stride=old_image;}}
 
