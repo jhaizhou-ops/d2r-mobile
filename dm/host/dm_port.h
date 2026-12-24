@@ -10,3 +10,8 @@ uint64_t dm_ga(uint64_t off);          // 1.0.34 的主程序内偏移 → 当�
 #define DA(off) dm_ga((uint64_t)(off))
 // 物品控件类（虚表 1.0.34 main+0x20892f8）在 1.0.35 里 0x600 起的字段都后移 8 | the item widget class (vtable 1.0.34 main+0x20892f8) shifts fields from 0x600 on by 8 in 1.0.35
 #define DF_ITEMW(off) ((uint64_t)(off) + ((g_game_rev >= 35 && (off) >= 0x600) ? 8 : 0))
+// 渲染器对象（全局指针 1.0.34 main+0x31e0848）在 1.0.35 里也挪了字段：3D 比例 +0x66a4 → +0x66bc；3D 目标 / 输出尺寸 +0xee78–0xee8c 后移 0x20
+// （两版的重建函数 0x1627ef0 / 0x162e6ac 对照）。只用于这几格。
+// The renderer object (global pointer 1.0.34 main+0x31e0848) moved fields in 1.0.35 too: 3D scale +0x66a4 -> +0x66bc; 3D target / output sizes +0xee78-0xee8c shift by 0x20
+// (compare the rebuild function 0x1627ef0 / 0x162e6ac in the two versions). Only for these fields.
+#define DF_RENDER(off) ((uint64_t)(off) + (g_game_rev < 35 ? 0 : (off) >= 0xee78 ? 0x20 : 0x18))
