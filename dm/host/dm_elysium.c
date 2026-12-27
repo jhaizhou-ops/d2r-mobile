@@ -23,6 +23,8 @@
 //   +0 普通、+2 冠军、+4 头目、+6 任务掉落表、+8 / +0xa / +0xc / +0xe 另一套（恐怖地带等）；+0xf0 任务号、+0xf1 任务完成位。
 //   掉落函数 main+0x689e40 先按怪的类别取上面某一格，再看：任务号非 0、任务掉落表非 0、击杀者这个任务既没完成也没置完成位 → 改用任务掉落表（0x68a050–0x68a1b8）。
 //   这里把填了任务号且有任务掉落表的那几行的其余七格都写成任务掉落表，等于「是否首杀」恒为真；任务进度一个字节不动。
+//   例外：原表能掉超级先祖召唤雕像（物品码 ua1–ua5）、任务掉落表却掉不出的那几格保留原表（#317）——实际就是地狱难度的都瑞尔 / 墨菲斯托 / 迪亚波罗 / 巴尔，
+//   雕像别处都不掉，全改成任务掉落表的话极乐世界的角色永远凑不齐。
 // 还原：第一次见到表时整份拷下原值并记校验和；退局写回；进局先写回再按标记改；普通角色进局后表的校验和 ≠ 原值即【红】。
 // 「极乐世界」(Elysium). No functions taken over, no code pages changed: on entering a run of such a character the in-memory data tables are changed, and on leaving the run the original values are written back. Addresses are offsets in the original 3.3.94012 image.
 // Character marker: a list file sw_elysium.txt at the root of the save working directory, one character name per line (only when written in the working directory does it get committed into the committed version with the game's save, see the transactional save in hle_fs.c).
@@ -46,6 +48,8 @@
 //   +0 normal, +2 champion, +4 unique, +6 quest treasure class, +8 / +0xa / +0xc / +0xe another set (Terror Zones, etc.); +0xf0 quest number, +0xf1 quest completion bit.
 //   The drop function main+0x689e40 first takes one of the cells above by the monster's category, then checks: quest number non-zero, quest treasure class non-zero, and the killer has neither completed this quest nor has the completion bit set -> use the quest treasure class instead (0x68a050–0x68a1b8).
 //   Here, for the few rows that have a quest number filled in and a quest treasure class, the other seven cells are all written as the quest treasure class, which amounts to 'is first kill' always being true; not one byte of quest progress is touched.
+//   Exception: cells whose original table can drop an Uber Ancient summoning statue (item codes ua1–ua5) while the quest treasure class cannot keep the original table (#317) -- in practice Duriel / Mephisto / Diablo / Baal in Hell.
+//   Nothing else drops those statues, so with every cell replaced an Elysium character could never collect them all.
 // Restore: the first time the tables are seen the original values are copied in full and a checksum recorded; written back on leaving the run; on entering a run they are first written back and then changed according to the marker; for a normal character, a table checksum ≠ the original after entering a run is 【红】(red).
 #include "dm_elysium.h"
 #include "dm_port.h"
@@ -112,12 +116,25 @@ static int mon_snapshot(uint8_t *b) { for (int v = 1; v <= 3; v++) { uint64_t n,
 static int mon_same(uint8_t *b, int v) { uint64_t n, a = mon_table(b, v, &n); return g_mon[v] && a == g_mon_arr[v] && n == g_mon_n[v]; }
 static uint64_t mon_sum(uint8_t *b, uint64_t h) { for (int v = 1; v <= 3; v++) { uint64_t n, a = mon_table(b, v, &n); for (uint64_t i = 0; a && i < n; i++) h = fnv(h, (const uint8_t *)(uintptr_t)(a + i * MON_REC + 0xc0), 0x30); } return h; }
 static void mon_restore(uint8_t *b) { for (int v = 1; v <= 3; v++) if (mon_same(b, v)) for (uint64_t i = 0; i < g_mon_n[v]; i++) memcpy((void *)(uintptr_t)(g_mon_arr[v] + i * MON_REC + 0xc0), g_mon[v] + i * 0x30, 0x30); }
+// 宝藏表 id（怪物表那几格与嵌套项都是直接的行号，0 = 没有）往下能不能掉到雕像 ua1–ua5
+// Whether treasure class id (a direct row number both in the monster table cells and in nested entries, 0 = none) can lead to a statue ua1–ua5
+static int tc_has_statue(uint8_t *b, int ver, uint32_t id, int depth) {
+    uint64_t t = *(uint64_t *)(b + DA(0x2d64a18) + (uint64_t)ver * 16), n, a = tc_table(b, ver, &n); if (!a || !id || id >= n || depth > 12) return 0;
+    uint64_t items = *(uint64_t *)(t + 0x15c0); uint32_t nitems = *(uint32_t *)(t + 0x15c8); if (!items) return 0;
+    const uint8_t *r = (const uint8_t *)(uintptr_t)(a + (uint64_t)id * TC_REC), *e = (const uint8_t *)(uintptr_t)*(uint64_t *)(r + 0x38); uint64_t ne = *(uint64_t *)(r + 0x40); if (!e || ne > 64) return 0;
+    for (uint64_t k = 0; k < ne; k++) { uint16_t c = *(uint16_t *)(e + k * TC_ENT + 8);
+        if (e[k * TC_ENT + 0xc] & 4) { if (tc_has_statue(b, ver, c, depth + 1)) return 1; continue; }
+        if (c >= nitems) continue; const char *s = (const char *)(uintptr_t)(items + (uint64_t)c * 0x1c0 + 0x80);
+        if (s[0] == 'u' && s[1] == 'a' && s[2] >= '1' && s[2] <= '5' && (s[3] == ' ' || !s[3])) return 1; }
+    return 0;
+}
 static void mon_apply(uint8_t *b) {
-    for (int v = 1; v <= 3; v++) { if (!mon_same(b, v)) continue; { int dup = 0; for (int u = 1; u < v; u++) if (g_mon_arr[u] == g_mon_arr[v]) dup = 1; if (dup) continue; } char list[640] = ""; int nb = 0;
+    for (int v = 1; v <= 3; v++) { if (!mon_same(b, v)) continue; { int dup = 0; for (int u = 1; u < v; u++) if (g_mon_arr[u] == g_mon_arr[v]) dup = 1; if (dup) continue; } char list[640] = ""; int nb = 0, kept = 0;
         for (uint64_t i = 0; i < g_mon_n[v]; i++) { uint8_t *r = (uint8_t *)(uintptr_t)(g_mon_arr[v] + i * MON_REC); if (!r[0xf0]) continue; int any = 0;
-            for (int d = 0; d < 3; d++) { uint16_t *blk = (uint16_t *)(r + 0xc0 + d * 0x10), q = blk[3]; if (!q) continue; any = 1; for (int k = 0; k < 8; k++) if (k != 3) blk[k] = q; }
+            for (int d = 0; d < 3; d++) { uint16_t *blk = (uint16_t *)(r + 0xc0 + d * 0x10), q = blk[3]; if (!q) continue; any = 1; int qs = tc_has_statue(b, v, q, 0);
+                for (int k = 0; k < 8; k++) { if (k == 3) continue; if (!qs && tc_has_statue(b, v, blk[k], 0)) { kept++; continue; } blk[k] = q; } }
             if (any) { nb++; size_t L = strlen(list); snprintf(list + L, sizeof list - L, " %llu（任务 %u 位 %u，三个难度的普通格 %u/%u/%u → %u/%u/%u）", i, r[0xf0], r[0xf1], *(uint16_t *)(g_mon[v] + i * 0x30), *(uint16_t *)(g_mon[v] + i * 0x30 + 0x10), *(uint16_t *)(g_mon[v] + i * 0x30 + 0x20), *(uint16_t *)(r + 0xc0), *(uint16_t *)(r + 0xd0), *(uint16_t *)(r + 0xe0)); } }
-        if (v == 2 || v == 3 || getenv("DM_ELYSIUM_LOG")) LOG("极乐世界：版本 %d 怪物表——永远按首杀掉落的 %d 行：%s", v, nb, list); }
+        if (v == 2 || v == 3 || getenv("DM_ELYSIUM_LOG")) LOG("极乐世界：版本 %d 怪物表——永远按首杀掉落的 %d 行（为召唤雕像保留原表 %d 格）：%s", v, nb, kept, list); }
 }
 #define TC_MAXE 64
 static void tc_apply(uint8_t *b) {
