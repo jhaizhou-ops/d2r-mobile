@@ -1323,6 +1323,12 @@ struct Commands {
         if(!draw){end_open_pass();full_barrier(command);}}
     void finish(){if(!draw){end_open_pass();full_barrier(command);}}
 };
+// 华为 Maleoon 910：一条全屏合成绘制在驱动建描述符时崩溃（hvgr_v200.so+0x1928fc，addr 0x60b8）。
+// 只对 deviceName 含 Maleoon 的设备跳过这一条绘制；代价是这条合成不画，部分画面效果可能缺失。
+// Huawei Maleoon 910: one full-screen composite draw faults inside the driver while its descriptors are built
+// (hvgr_v200.so+0x1928fc, addr 0x60b8). Skip that one draw on devices whose deviceName contains Maleoon; the composite is
+// not drawn there, so some visual effect may be missing.
+static bool g_huawei_maleoon;
 VkFormat format(int f) {
     static const VkFormat table[]={VK_FORMAT_UNDEFINED,
         VK_FORMAT_R8_UNORM,VK_FORMAT_R8_SNORM,VK_FORMAT_R8_UINT,VK_FORMAT_R8_SINT,
@@ -3706,7 +3712,15 @@ bool ui_cover_all(double hf){
 // factor image). Mask the colour writes off for those draws and keep the depth/stencil result. Marker gfx-noout-color=0
 // turns it off.
 bool noout_color=true;uint64_t noout_color_draws=0;
-void draw(int prim,int first,int count,const p_draw_idx *indexed,uint32_t instances=1,uint32_t first_instance=0){preflight_cpu_reads();CPU_SCOPE(Draw);DrawRoot draw_timing_root(&cpu_scope);provenance_draw();
+void draw(int prim,int first,int count,const p_draw_idx *indexed,uint32_t instances=1,uint32_t first_instance=0){
+    // 华为 Maleoon 910：这条全屏合成绘制在驱动建描述符时崩溃（hvgr_v200.so+0x1928fc，addr 0x60b8）。
+    // 仅在 deviceName 含 Maleoon 时跳过它（实测该机型可正常建角色、进游戏）。
+    // Huawei Maleoon 910: this full-screen composite draw faults inside the driver while its descriptors are built
+    // (hvgr_v200.so+0x1928fc, addr 0x60b8). Skip it on Maleoon only.
+    if(g_huawei_maleoon && state.shader[4] && state.shader[4]->key=="3be9871c4d40cf22"){
+        static int n; if(++n<=4) xbg_logf("NVN Maleoon: skipped the composite draw (%s)",state.shader[4]->key.c_str());
+        return; }
+    preflight_cpu_reads();CPU_SCOPE(Draw);DrawRoot draw_timing_root(&cpu_scope);provenance_draw();
     need(state.rt.n>=0 && state.rt.n<=8,"Invalid draw color target count");
     VkShaderModule modules[5]{};for(unsigned i=0;i<5;i++)if(state.shader[i])modules[i]=state.shader[i]->module;
     uint32_t active_colors=0;for(int i=0;i<state.rt.n;i++)if(state.rt.color[i])active_colors|=1u<<i;
@@ -4553,6 +4567,8 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
     VkPhysicalDeviceFeatures available;vkGetPhysicalDeviceFeatures(cfg.physical,&available);const VkBool32 *want=reinterpret_cast<const VkBool32*>(&cfg.enabled_core),*have=reinterpret_cast<const VkBool32*>(&available);for(size_t i=0;i<sizeof(available)/sizeof(VkBool32);i++)if(want[i]&&!have[i]){if(error&&bytes)snprintf(error,bytes,"Requested enabled feature %zu is unsupported",i);return -1;}
     uint32_t count;vkGetPhysicalDeviceQueueFamilyProperties(cfg.physical,&count,nullptr);std::vector<VkQueueFamilyProperties> queues(count);vkGetPhysicalDeviceQueueFamilyProperties(cfg.physical,&count,queues.data());if(cfg.queue_family>=count || (queues[cfg.queue_family].queueFlags&(VK_QUEUE_GRAPHICS_BIT|VK_QUEUE_COMPUTE_BIT))!=(VK_QUEUE_GRAPHICS_BIT|VK_QUEUE_COMPUTE_BIT)){if(error&&bytes)snprintf(error,bytes,"Graphics+compute queue family required");return -1;}
     timestamp_bits=queues[cfg.queue_family].timestampValidBits;
+    g_huawei_maleoon = properties.deviceName && strstr(properties.deviceName,"Maleoon");
+    if(g_huawei_maleoon) xbg_logf("NVN Maleoon (%s): skipping the composite draw that faults in the driver",properties.deviceName);
     {const auto &l=properties.limits;VkDeviceSize a=256;for(VkDeviceSize x:{l.minUniformBufferOffsetAlignment,l.minStorageBufferOffsetAlignment,l.minTexelBufferOffsetAlignment,l.optimalBufferCopyOffsetAlignment,l.nonCoherentAtomSize,VkDeviceSize(16)})while(a<x)a<<=1;arena_alignment=a;}
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');std::string marker=(cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-sync-mode";FILE *m=fopen(marker.c_str(),"rb");sync_mode=false;if(m){sync_mode=fgetc(m)=='1';fclose(m);}}
      {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');FILE *m=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-defer-events").c_str(),"rb");defer_events=0;if(m){int c=fgetc(m);defer_events=c=='1'?1:c=='2'?2:0;fclose(m);}else if(const char *e=getenv("DM_GFX_DEFER_EVENTS")){int v=atoi(e);defer_events=v==1?1:v==2?2:0;}xbg_logf("NVN defer events=%d (marker gfx-defer-events)",int(defer_events));{FILE *eg=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-event-guard").c_str(),"rb");evguard::enabled=eg!=nullptr;if(eg)fclose(eg);if(evguard::enabled)xbg_logf("NVN event guard on (marker gfx-event-guard)");}{FILE *v=fopen(((cut==std::string::npos?dir:dir.substr(0,cut))+"/gfx-vcache").c_str(),"rb");vcache::enabled=false;if(v){vcache::enabled=fgetc(v)!='0';fclose(v);}else if(const char *e=getenv("DM_GFX_VCACHE"))vcache::enabled=atoi(e)!=0;xbg_logf("NVN vertex/index cross-frame cache=%d tracker=%d (marker gfx-vcache)",int(vcache::enabled),int(nvn_dirty_since!=nullptr));}
