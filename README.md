@@ -118,7 +118,7 @@ Enter through the red portal in Harrogath after completing Hell. There are 100 l
 ### Endgame Boss Rush, Elysium mode, and the Kill Board
 
 - **Endgame Boss Rush**: unlocks after completing Hell, with 12 stages; stage 11 is Diablo Clone, and stage 12 is the three Uber bosses.
-- **Elysium mode** (chosen at character creation): Unique ×5, Set ×3, Runes ×5; the "no drop" chance is cut to a tenth, and bosses always drop as on a first kill.
+- **Elysium mode** (chosen at character creation): Unique ×5, Set ×3, Runes ×5; the "no drop" chance is cut to a tenth, and bosses drop as on a first kill, except the Act 2–5 bosses in Hell, which keep their normal drops so that the summoning statues can drop.
 - **Kill Board**: for every boss, the number of kills, the time of the first kill, how many Unique and Set items it has dropped, and your best and average kill times.
 
 <p align="center">

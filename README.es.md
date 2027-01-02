@@ -118,7 +118,7 @@ Se entra por el portal rojo de Harrogath tras completar Infierno. Hay 100 nivele
 ### Endgame Boss Rush, modo Elysium y el Kill Board
 
 - **Endgame Boss Rush** (desafío de jefes de fin de juego): se desbloquea tras completar Infierno y tiene 12 fases; la fase 11 es Diablo Clone y la fase 12 son los tres jefes Uber.
-- **Modo Elysium** (se elige al crear el personaje): objetos únicos ×5, objetos de conjunto ×3, runas ×5; la probabilidad de «no soltar nada» se reduce a una décima parte, y los jefes siempre sueltan botín como en la primera vez que los matas.
+- **Modo Elysium** (se elige al crear el personaje): objetos únicos ×5, objetos de conjunto ×3, runas ×5; la probabilidad de «no soltar nada» se reduce a una décima parte, y los jefes sueltan botín como la primera vez que los matas, salvo los de los actos 2–5 en Infierno, que conservan su botín normal para que puedan soltar las estatuas de invocación.
 - **Kill Board** (tablero de muertes): para cada jefe, el número de muertes, la hora de la primera muerte, cuántos objetos únicos y de conjunto ha soltado, y tus tiempos de muerte mejor y promedio.
 
 <p align="center">
