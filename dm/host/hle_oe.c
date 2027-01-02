@@ -366,13 +366,17 @@ static void scale3d_tick(void) {
     float want = dm_nvn_ruler_truth() ? 1.0f : dyn;
     if (want == cur || !main || dm_nvn_frame_count() < 30) return;
     uintptr_t renderer = *(uintptr_t *)(main->base + DA(0x31e0848)); if (!renderer) return;
-    uint32_t ow = *(uint32_t *)(renderer + 0xee88), oh = *(uint32_t *)(renderer + 0xee8c); if (!ow || !oh) return;
+    uint32_t ow = *(uint32_t *)(renderer + DF_RENDER(0xee88)), oh = *(uint32_t *)(renderer + DF_RENDER(0xee8c)); if (!ow || !oh) return;
+    // 写之前先认一下：这格应是 0.3–1.0 的比例、输出尺寸应像个屏幕；不像就是这一版的布局又变了，不写，记一次红
+    // Check before writing: the slot must hold a scale of 0.3-1.0 and the output size must look like a screen; otherwise this version's layout changed again: do not write, log red once
+    { float now_s = *(float *)(renderer + DF_RENDER(0x66a4)); static int bad;
+      if (!(now_s >= 0.3f && now_s <= 1.0f) || ow > 8192 || oh > 8192) { if (!bad++) LOG("【红】3D 渲染比例：渲染器布局对不上（比例 %g，输出 %ux%u），不改", now_s, ow, oh); return; } }
     { extern void mtl_rt_force_full(int) __attribute__((weak)); if (mtl_rt_force_full) mtl_rt_force_full(4); }   // 运行时外推：换比例前后几帧一律全画（主通道换尺寸那帧不能外推） | runtime extrapolation: the few frames before and after a scale change are all drawn in full (the frame where the main pass changes size cannot be extrapolated)
-    float *scale = (float *)(renderer + 0x66a4); dm_guest_write_prepare(scale, sizeof *scale); *scale = want;
+    float *scale = (float *)(renderer + DF_RENDER(0x66a4)); dm_guest_write_prepare(scale, sizeof *scale); *scale = want;
     ((void (*)(uint32_t, uint32_t))(main->base + DA(0x8582f0)))(ow, oh);
     cur = want; atomic_store(&g_scale3d_cur, want);
-    LOG("3D 渲染比例 %.2f：3D 目标 %ux%u，输出 %ux%u（帧 %llu）", want, *(uint32_t *)(renderer + 0xee78), *(uint32_t *)(renderer + 0xee7c),
-        *(uint32_t *)(renderer + 0xee88), *(uint32_t *)(renderer + 0xee8c), (unsigned long long)dm_nvn_frame_count());
+    LOG("3D 渲染比例 %.2f：3D 目标 %ux%u，输出 %ux%u（帧 %llu）", want, *(uint32_t *)(renderer + DF_RENDER(0xee78)), *(uint32_t *)(renderer + DF_RENDER(0xee7c)),
+        *(uint32_t *)(renderer + DF_RENDER(0xee88)), *(uint32_t *)(renderer + DF_RENDER(0xee8c)), (unsigned long long)dm_nvn_frame_count());
 }
 HLE_FORCE("_ZN2nn2oe25TryPopNotificationMessageEPj", "系统通知队列；前端状态变化入队", unsigned, h_oe_TryPopMsg, uint32_t *msg) {
     scale3d_tick();

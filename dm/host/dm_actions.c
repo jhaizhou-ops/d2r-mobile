@@ -757,7 +757,7 @@ void dm_actions_pump(void) {
             else if (seq.stack >= 0 && (st >= seq.stack || !gt || *(uint32_t *)(gt + 0xc) == seq.tick)) { if (++seq.wait > 60) { LOG("取多件：上一件 1 秒内没被收下（叠数仍 %d），剩 %d 件不取", st, seq.left); seq.left = 0; } }
             else { uint32_t fx = 0, fy = 0; static uint64_t fake[0x620 / 8];
                 if (!((int (*)(uint64_t, uint64_t, int, uint32_t *, uint32_t *, int))(b + DA(0x55f620)))(inv, it, *(int32_t *)(b + DA(0x1dae684) + cls * 8 + 4), &fx, &fy, 0)) { LOG("取多件：背包放不下了，剩 %d 件不取（叠数 %d）", seq.left, st); seq.left = 0; }
-                else { fake[0x608 / 8] = it; ((void (*)(void *, uint64_t, int))(b + DA(0x39d824)))(fake, 0, 0); seq.stack = st; seq.tick = gt ? *(uint32_t *)(gt + 0xc) : 0; seq.wait = 0; seq.left--; LOG("取多件：取 1 件到背包格 %u,%u（叠数 %d，之后还要取 %d）", fx, fy, st, seq.left); } } } }
+                else { fake[DF_ITEMW(0x608) / 8] = it;   /* 1.0.35 后移 8，写旧位置时原版读到空物品、什么都不做 | moved by 8 in 1.0.35; at the old offset the game reads no item and does nothing */ ((void (*)(void *, uint64_t, int))(b + DA(0x39d824)))(fake, 0, 0); seq.stack = st; seq.tick = gt ? *(uint32_t *)(gt + 0xc) : 0; seq.wait = 0; seq.left--; LOG("取多件：取 1 件到背包格 %u,%u（叠数 %d，之后还要取 %d）", fx, fy, st, seq.left); } } } }
     // 腰带展开：面板号 0x1a 的开关（状态字节 main+0x2d5ff48 + 0x1a）。键鼠版「显示腰带」动作（0x368be0）切换的就是它；腰带控件每帧（0x38f2f8）按它重算自己的展开标志。
     // 打开 main+0x453670(0x1a, 0)（自己过面板互斥），关闭 main+0x454f40(0x1a, 0)。排数 = main+0x3bb068(玩家) 给的格数 / 4
     // Belt expansion: the switch of panel number 0x1a (state byte main+0x2d5ff48 + 0x1a). The keyboard-and-mouse 「显示腰带」(Show Belt) action (0x368be0) toggles exactly this; the belt widget recomputes its own expanded flag from it every frame (0x38f2f8).
