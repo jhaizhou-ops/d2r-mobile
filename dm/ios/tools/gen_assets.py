@@ -48,6 +48,30 @@ def stamp(R, overlay_only=False):
     return h.hexdigest()
 
 
+def _alive(pid):
+    """持锁进程是否还活着。 / Whether the lock-holding process is still alive.
+
+    Windows 上不能用 os.kill(pid, 0)：它的语义是 TerminateProcess，会把活着的进程杀掉；
+    进程不存在时抛 WinError 87，也不是 ProcessLookupError。
+    On Windows os.kill(pid, 0) is TerminateProcess, not a probe: it would kill a live process,
+    and a dead pid raises WinError 87 rather than ProcessLookupError.
+    """
+    if os.name != 'nt':
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    import ctypes
+    h = ctypes.windll.kernel32.OpenProcess(0x1000, 0, pid)   # PROCESS_QUERY_LIMITED_INFORMATION: query only, never terminate
+    if not h:
+        return False
+    code = ctypes.c_ulong()
+    ok = ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+    ctypes.windll.kernel32.CloseHandle(h)
+    return bool(ok) and code.value == 259   # STILL_ACTIVE
+
+
 def ensure(R, overlay_only=False):
     """产物齐、指纹没变就直接返回；否则拿锁生成。返回 True = 这次重出了。 | If the build output is complete and the fingerprint unchanged, return directly; otherwise take the lock and generate. Returns True = regenerated this time."""
     root = gen_paths.gen_dir(); st = os.path.join(root, '.stamp'); lock = os.path.join(root, '.gen_lock')
@@ -75,9 +99,7 @@ def ensure(R, overlay_only=False):
         except FileExistsError:
             try: pid = int(open(os.path.join(lock, 'pid')).read())
             except (OSError, ValueError): pid = 0
-            if pid:
-                try: os.kill(pid, 0)
-                except ProcessLookupError: shutil.rmtree(lock, ignore_errors=True); continue   # 持锁进程已经不在：接管 | The lock-holding process is gone: take over
+            if pid and not _alive(pid): shutil.rmtree(lock, ignore_errors=True); continue   # 持锁进程已经不在：接管 | The lock-holding process is gone: take over
             if time.time() - t0 > 600: sys.exit('🔴 gen_assets：等别的进程生成等了 10 分钟（锁 %s，pid %s）' % (lock, pid))
             time.sleep(0.5)
     try:
