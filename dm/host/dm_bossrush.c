@@ -59,15 +59,15 @@ static const struct { int lv, n, cls[3]; const char *name; } k_stage[12] = {   /
 static struct {
     uint64_t G, player; uint32_t last_t; int stage, total, done, eligible;       // stage = 正在打 / 下一个要打的关（0 起） | stage = the stage being fought / the next one to fight (0-based)
     uint32_t boss[3]; int nboss, boss_xy[2]; uint32_t next_at;      // 本关刷出的首领单位 id（nboss > 0 = 本关已刷过）；下一关最早刷出的拍 | unit ids of the bosses spawned by this stage (nboss > 0 = this stage has already spawned); the earliest tick the next stage spawns
-    int boss_hp[3], boss_dead[3], spawn_xy[3][2];                    // 记账：每只最后读到的生命（×256）、是否见过它死（模式 0 / 12）、刷点 | bookkeeping: each one's last read life (×256), whether it was seen dying (mode 0 / 12), spawn point
+    int boss_hp[3], boss_dead[3], last_xy[3][2];                     // 记账：每只最后读到的生命（×256）、是否见过它死（模式 0 / 12）、最后见到的位置 | bookkeeping: each one's last read life (×256), whether it was seen dying (mode 0 / 12), last seen position
     int lv_prev; uint32_t in_since; int arena_lv, arena_xy[2], tp_due;  // 进关卡的拍；擂台（落点朝关卡中心 18 格）；进门后要不要把人挪进擂台 | the tick of entering the level; the arena (18 cells from the landing point toward the level center); whether the player needs to be moved into the arena after entering through the door
     uint32_t door_at; int table_off; uint8_t table_ver;   // 第 5 关门要开的拍；132 原生巴尔那条预设记录（已取成不刷，打完按它改回）；预设表第 33 条是否改着 | the tick at which the stage 5 door is to open; the preset record of the 132 native Baal (already taken as not spawned, changed back per it when finished); whether entry 33 of the preset table is currently modified
     uint32_t door_town, door_summit; int town_xy[2], summit_xy[2];   // 两扇门的 id 与位置（位置只记日志） | ids and positions of the two doors (positions are only logged)
     uint32_t pend_door, pend_at; int town_tried;                        // 玩家点了哪扇门、在哪一拍 | which door the player tapped, and at which tick
     int tz_on; int64_t tz_time; uint32_t loot_at;
-    // 每只首领最后见到的位置、人走到它旁边的拍（0 = 不在旁边）、「不在单位表」是否已记日志
-    // Each boss's last seen position, the tick the player came near it (0 = not near), whether "not in the unit table" was logged
-    int last_xy[3][2], quiet_said[3]; uint32_t near_since[3];
+    // 人走到每只首领最后位置旁边的拍（0 = 不在旁边）、「不在单位表」是否已记日志
+    // The tick the player came near each boss's last position (0 = not near), whether "not in the unit table" was logged
+    int quiet_said[3]; uint32_t near_since[3];
 } R;
 
 static uint8_t *B;
@@ -84,19 +84,6 @@ static uint64_t find_unit(uint64_t G, int type, uint32_t id, int cls) {   // 服
     for (int b = 0; b < 128; b++) for (uint64_t u = rd(G + 0x2230 + type * 0x400 + 8 * b); u; u = rd(u + 0x158)) {
         uint32_t c = *(uint32_t *)(uintptr_t)(u + 4), i = *(uint32_t *)(uintptr_t)(u + 8);
         if (id ? i == id : (int)c == cls) return u; }
-    return 0;
-}
-
-// 首领所在房间停用（人走远或离开关卡）时游戏把单位收起来，房间再启用时按原样重建，换了新 id（#348）。
-// 按 id 找不到时，找同类号、活着、还没记在本关账上的单位，认作原来那只
-// When a boss's room goes inactive (the player moved away or left the level) the game stores the unit and rebuilds it with a new id once the room is active again (#348).
-// When the id is not found, take a living unit of the same class that this stage is not already tracking as the original
-static uint64_t adopt_boss(uint64_t G, int cls, const uint32_t *ids, int n) {
-    for (int b = 0; b < 128; b++) for (uint64_t u = rd(G + 0x2230 + 0x400 + 8 * b); u; u = rd(u + 0x158)) {
-        if ((int)*(uint32_t *)(uintptr_t)(u + 4) != cls) continue;
-        uint32_t id = *(uint32_t *)(uintptr_t)(u + 8), md = *(uint32_t *)(uintptr_t)(u + 0xc); int seen = 0;
-        for (int i = 0; i < n; i++) if (ids[i] == id) seen = 1;
-        if (!seen && md != 0 && md != 12) return u; }
     return 0;
 }
 
@@ -366,8 +353,8 @@ void dm_bossrush_tick(uint64_t G, uint64_t player, uint8_t *main_base) {
     // 6 cells from the landing point). The boss chases over and stands on the entrance, and tapping the boss with a finger or pressing the main attack button is both judged as tapping the exit tile / object (walk over and interact), so it cannot be hit -- it looks like "can't cast skills".
     // So when the player enters the boss rush level through our door (the level change lands at the entrance), use the game's own teleport to move the player to 18 cells toward the level center, and the boss spawns further in
     if (lv != R.lv_prev) { R.lv_prev = lv; R.in_since = t; if (lv != LV_SUMMIT && lv != LV_CHAMBER) R.tp_due = 0;
-        // 测试开关 DM_TEST_BR_LOSE=1：人离开连战关卡时把本关没死的首领 id 换成不存在的值，模拟「人走后单位被游戏释放」，验找回那一支（真首领仍在：adopt_boss 按类号把它认回来，不会多一只）
-        // Test switch DM_TEST_BR_LOSE=1: when the player leaves the boss rush level, replace the ids of this stage's bosses that are not dead with nonexistent values, simulating "units freed by the game after the player leaves", to verify the recovery branch (the real boss is still there: adopt_boss takes it back by class, so there is no extra one)
+        // 测试开关 DM_TEST_BR_LOSE=1：人离开连战关卡时把本关没死的首领 id 换成不存在的值，模拟「人走后单位被游戏释放」，验接回那一支（真首领仍在，会多一只）
+        // Test switch DM_TEST_BR_LOSE=1: when the player leaves the boss rush level, replace the ids of this stage's bosses that are not dead with nonexistent values, simulating "units freed by the game after the player leaves", to verify the reattach branch (the real boss is still there, so there will be one extra)
         static int lose = -1; if (lose < 0) lose = getenv("DM_TEST_BR_LOSE") != NULL;
         if (lose && R.nboss && lv != k_stage[R.stage].lv) for (int i = 0; i < R.nboss; i++) if (!R.boss_dead[i]) { R.boss[i] = 0x7ffffff0u + i; LOG("首领连战：测试 DM_TEST_BR_LOSE：第 %d 关首领 id 换成不存在的值", R.stage + 1); } }
     // 进图第一拍就挪（读图界面还盖着，玩家看不到第二次位移）
@@ -427,9 +414,6 @@ void dm_bossrush_tick(uint64_t G, uint64_t player, uint8_t *main_base) {
         say("%s", dm_str(B, "dmBrToChamber")); }
     if (R.nboss) { int alive = 0, missing = 0;
         for (int i = 0; i < R.nboss; i++) { if (R.boss_dead[i]) continue; uint64_t u = find_unit(G, 1, R.boss[i], 0);
-            if (!u && (u = adopt_boss(G, k_stage[R.stage].cls[i], R.boss, R.nboss))) {
-                LOG("首领连战：拍 %u 第 %d 关类号 %d 换了单位 id（房间重新启用）%u → %u，接着记账", t, R.stage + 1, k_stage[R.stage].cls[i], R.boss[i], *(uint32_t *)(uintptr_t)(u + 8));
-                R.boss[i] = *(uint32_t *)(uintptr_t)(u + 8); }
             if (!u) { missing++; continue; } uint32_t md = *(uint32_t *)(uintptr_t)(u + 0xc); R.quiet_said[i] = 0; R.near_since[i] = 0;
             if (md == 0 || md == 12) { R.boss_dead[i] = 1; LOG("首领连战：拍 %u 第 %d 关类号 %d 死亡", t, R.stage + 1, k_stage[R.stage].cls[i]); continue; }
             alive++; R.boss_hp[i] = ((int (*)(uint64_t, int, int))(B + DA(0x5b9290)))(u, 6, 0); unit_xy(u, &R.boss_xy[0], &R.boss_xy[1]); R.last_xy[i][0] = R.boss_xy[0]; R.last_xy[i][1] = R.boss_xy[1];
@@ -440,11 +424,12 @@ void dm_bossrush_tick(uint64_t G, uint64_t player, uint8_t *main_base) {
             if (R.stage == R.total) { R.done = 1; if (R.tz_on) tz_set(G, 0); say("%s", dm_str(B, "dmBrAllDone")); return; }
             if (R.stage == 5) { R.door_at = t + 50; baal_table(G, 1); }   // 门等掉落都落地（2 秒）再开，好避开掉落堆 | the door opens only after the drops have all landed (2 seconds), to avoid the drop pile
             return; }
-        // 找不到的首领多半是被收起来了（见 adopt_boss），人走近它最后的位置时房间启用，它自己回来。所以只在人到了它最后位置 10 格内、
-        // 待满 2 秒它还没回来时才在那里接回；早先「回到本关卡 2 秒就在原刷点补一只」在它被收起时多出一只（#348：第 12 关 705 / 709）
-        // A boss that cannot be found has most likely been stored (see adopt_boss) and comes back by itself once the player gets near its last position and the room activates. So reattach
-        // only when the player is within 10 cells of its last position and it still has not come back after 2 seconds there. The old "2 seconds back in the level, spawn at the original
-        // spawn point" added an extra one whenever it had only been stored (#348: stage 12, 705 / 709)
+        // 首领所在房间停用（人走远或离开关卡）时游戏把单位收起来：单位表里找不到，房间再启用时原样回来，id 和生命都不变（真机读数，#348）。
+        // 所以找不到不等于没了：人到了它最后位置 10 格内（那里的房间这时一定启用着）、待满 2 秒它还没回来，才在那里接回。
+        // 早先「回到本关卡 2 秒就在原刷点补一只」会在它只是被收起时多出一只，原来那只随后又回来
+        // When a boss's room goes inactive (the player moved away or left the level) the game stores the unit: it is not in the unit table, and comes back unchanged, same id and life, once the room is active again (read on a device, #348).
+        // So not found does not mean gone: reattach only when the player is within 10 cells of its last position (the room there is active then) and it still has not come back after 2 seconds.
+        // The old "2 seconds back in the level, spawn at the original spawn point" added an extra one whenever it had only been stored, and the original came back afterwards
         if (missing && lv == k_stage[R.stage].lv && t - R.in_since >= 50) for (int i = 0; i < R.nboss; i++) {
             if (R.boss_dead[i] || find_unit(G, 1, R.boss[i], 0)) continue;
             int px, py; unit_xy(player, &px, &py);
@@ -478,7 +463,7 @@ void dm_bossrush_tick(uint64_t G, uint64_t player, uint8_t *main_base) {
         uint64_t rs = room_at(lvp, pos[0], pos[1]); if (!rs) { rs = room; pos[0] = px + 8; pos[1] = py; }
         uint64_t rr = free_spot(G, rs, pos);
         uint64_t u = rr ? ((uint64_t (*)(uint64_t, uint64_t, int, int, int, int, int, int, uint64_t))(B + DA(0x7ce630)))(G, rr, 1, k_stage[R.stage].cls[i], pos[0], pos[1], 1, 0, 0x10) : 0;
-        if (u) { int k = R.nboss++; R.boss[k] = *(uint32_t *)(uintptr_t)(u + 8); R.boss_dead[k] = 0; R.boss_hp[k] = 0; R.spawn_xy[k][0] = pos[0]; R.spawn_xy[k][1] = pos[1];
+        if (u) { int k = R.nboss++; R.boss[k] = *(uint32_t *)(uintptr_t)(u + 8); R.boss_dead[k] = 0; R.boss_hp[k] = 0;
             R.last_xy[k][0] = pos[0]; R.last_xy[k][1] = pos[1]; R.near_since[k] = 0; R.quiet_said[k] = 0; }
         LOG("首领连战：拍 %u 第 %d 关刷类号 %d 在 %d,%d → %s（等级 %d）", t, R.stage + 1, k_stage[R.stage].cls[i], pos[0], pos[1], u ? "成功" : "失败",
             u ? ((int (*)(uint64_t, int, int))(B + DA(0x5b9290)))(u, 12, 0) : 0); }
