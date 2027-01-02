@@ -104,6 +104,30 @@ set(DM_CFLAGS -O1 -g -Wall -Wno-unused-function -fno-strict-aliasing -include ${
 target_compile_options(dmcore PUBLIC $<$<COMPILE_LANGUAGE:C>:${DM_CFLAGS} -std=gnu17>)
 target_link_libraries(dmcore PUBLIC dm_vulkan_engine aaudio android log m dl)
 
+# 可选：FFmpeg 解码过场视频（WebM/VP8 -> NV12），与 iOS 的 MOVIE_FFMPEG=1 同一条宿主实现。
+# 需要先用交叉编译脚本产出 libavformat/libavcodec/libswscale/libavutil 四个静态库，再用
+# -DDM_MOVIE_FFMPEG=1 -DDM_MOVIE_FFMPEG_PREFIX=<out 目录> 配置。缺省关（保持按时长空播）。
+# Optional: FFmpeg-backed cutscene video (WebM/VP8 -> NV12), the same host implementation as iOS
+# MOVIE_FFMPEG=1. Point DM_MOVIE_FFMPEG_PREFIX at the static FFmpeg prefix. Off by default.
+set(DM_MOVIE_FFMPEG 0 CACHE BOOL "Enable FFmpeg VP8 movie decoding")
+set(DM_MOVIE_FFMPEG_PREFIX "" CACHE PATH "Prefix with FFmpeg include/ and lib/libav*.a for Android arm64")
+if(DM_MOVIE_FFMPEG)
+  if(NOT DM_MOVIE_FFMPEG_PREFIX OR
+     NOT EXISTS "${DM_MOVIE_FFMPEG_PREFIX}/lib/libavformat.a" OR
+     NOT EXISTS "${DM_MOVIE_FFMPEG_PREFIX}/lib/libavcodec.a" OR
+     NOT EXISTS "${DM_MOVIE_FFMPEG_PREFIX}/lib/libswscale.a" OR
+     NOT EXISTS "${DM_MOVIE_FFMPEG_PREFIX}/lib/libavutil.a")
+    message(FATAL_ERROR "DM_MOVIE_FFMPEG=1 needs DM_MOVIE_FFMPEG_PREFIX with include/ and lib/libav*.a")
+  endif()
+  target_compile_definitions(dmcore PRIVATE DM_MOVIE_FFMPEG=1)
+  target_include_directories(dmcore PRIVATE ${DM_MOVIE_FFMPEG_PREFIX}/include)
+  target_link_libraries(dmcore PUBLIC
+    ${DM_MOVIE_FFMPEG_PREFIX}/lib/libavformat.a
+    ${DM_MOVIE_FFMPEG_PREFIX}/lib/libavcodec.a
+    ${DM_MOVIE_FFMPEG_PREFIX}/lib/libswscale.a
+    ${DM_MOVIE_FFMPEG_PREFIX}/lib/libavutil.a)
+endif()
+
 # 命令行宿主：main.c 原样 | Command-line host: main.c as is
 add_executable(dmhost ${HOST}/main.c)
 target_link_libraries(dmhost PRIVATE -Wl,--whole-archive dmcore -Wl,--no-whole-archive)
