@@ -56,9 +56,10 @@ final class PadInput {
     static boolean onKey(KeyEvent e) {
         if (!isPadSource(e.getSource())) return false;
         State s = state(e.getDeviceId());
-        long bit = keyBit(e.getKeyCode());
+        int glyph = glyphOf(e.getDevice());
+        long bit = keyBit(e.getKeyCode(), glyph == GLYPH_XBOX);
         if (bit == 0) return false;
-        s.glyph = glyphOf(e.getDevice());
+        s.glyph = glyph;
         if (e.getAction() == KeyEvent.ACTION_DOWN) {
             s.buttons |= bit;
         } else if (e.getAction() == KeyEvent.ACTION_UP) {
@@ -151,12 +152,14 @@ final class PadInput {
 
     // 系统手柄的面键按菱形报告（下方 = BUTTON_A），与宿主"下 = A 确认"一致；肩键 / 扳机 / 摇杆按 / 菜单 / 十字键逐个对位。
     // The system reports face buttons by diamond position (bottom = BUTTON_A), matching the host's "bottom = A confirm".
-    private static long keyBit(int code) {
+    // Xbox 手柄例外：X / Y 对调（上 = 游戏 X、左 = 游戏 Y，同 host/dm_padmap.h dm_padmap_face_xbox），与覆盖层的 Xbox 键帽一致。
+    // Xbox controllers are the exception: X / Y swap (top = game X, left = game Y, as dm_padmap_face_xbox in host/dm_padmap.h), matching the overlay's Xbox glyphs.
+    private static long keyBit(int code, boolean xbox) {
         switch (code) {
             case KeyEvent.KEYCODE_BUTTON_A: return BTN_A;
             case KeyEvent.KEYCODE_BUTTON_B: return BTN_B;
-            case KeyEvent.KEYCODE_BUTTON_X: return BTN_X;
-            case KeyEvent.KEYCODE_BUTTON_Y: return BTN_Y;
+            case KeyEvent.KEYCODE_BUTTON_X: return xbox ? BTN_Y : BTN_X;
+            case KeyEvent.KEYCODE_BUTTON_Y: return xbox ? BTN_X : BTN_Y;
             case KeyEvent.KEYCODE_BUTTON_L1: return BTN_L;
             case KeyEvent.KEYCODE_BUTTON_R1: return BTN_R;
             case KeyEvent.KEYCODE_BUTTON_L2: return BTN_ZL;
