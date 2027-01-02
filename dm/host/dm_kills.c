@@ -37,6 +37,8 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <dirent.h>
+#include <unistd.h>
 
 const char *dm_save_workdir(void);
 
@@ -96,7 +98,37 @@ static void row_name(int r, char *out, size_t cap) {
 }
 static int64_t now_s(void) { const char *e = getenv("DM_FIXED_TIME"); return e ? strtoll(e, 0, 0) : (int64_t)time(NULL); }   // 确定性对拍时首杀时刻也取定值 | In deterministic tick-by-tick comparison the first-kill time also takes a fixed value
 
-static int file_path(char *out, size_t cap) { const char *w = dm_save_workdir(); if (!w || !g_name[0]) return 0; snprintf(out, cap, "%s/%s/%s.sw_kills", w, g_name, g_name); return 1; }
+// 磁盘上的角色文件基名：改过文件名的存档与内部名不同（如 AABBCC/AABBCC.d2s 的内部名仍是原名），
+// 侧文件路径要按磁盘上的目录名拼；只看内部名会拼出不存在的目录。
+// On-disk character base name: a renamed save differs from the internal name (e.g. AABBCC/AABBCC.d2s still holds the original
+// name inside). The sidecar path has to use the directory name on disk; the internal name alone points at a directory that does not exist.
+static char g_cfile[64]; static int g_cfile_ok;
+static int cf_contains(const uint8_t *h, size_t hn, const char *n) {
+    size_t nn = strlen(n); if (!nn || hn < nn) return 0;
+    for (size_t i = 0; i + nn <= hn; i++) if (h[i] == (uint8_t)n[0] && memcmp(h + i, n, nn) == 0) return 1;
+    return 0;
+}
+static void charfile_resolve(const char *wd) {   // 先按同名找 <名>.d2s，找不到就扫角色目录、按文件内容里含内部名来认，认出来就缓存 | Look for <name>.d2s first; if missing, scan the character dirs and identify the .d2s whose bytes contain the internal name, then cache it
+    if (g_cfile_ok || !wd || !g_name[0]) return;
+    char p[1300]; DIR *dd; struct dirent *e;
+    snprintf(p, sizeof p, "%s/%s/%s.d2s", wd, g_name, g_name);
+    if (access(p, R_OK) == 0) { strlcpy(g_cfile, g_name, sizeof g_cfile); g_cfile_ok = 1; return; }
+    if ((dd = opendir(wd))) {
+        while ((e = readdir(dd))) {
+            if (e->d_name[0] == '.') continue;
+            snprintf(p, sizeof p, "%s/%s/%s.d2s", wd, e->d_name, e->d_name);
+            FILE *f = fopen(p, "rb"); if (!f) continue;
+            fseek(f, 0, SEEK_END); long L = ftell(f); fseek(f, 0, SEEK_SET);
+            int hit = 0;
+            if (L > 0 && L < (16 << 20)) { uint8_t *d = malloc((size_t)L); if (d && fread(d, 1, (size_t)L, f) == (size_t)L) hit = cf_contains(d, (size_t)L, g_name); free(d); }
+            fclose(f);
+            if (hit) { strlcpy(g_cfile, e->d_name, sizeof g_cfile); g_cfile_ok = 1; LOG("刷怪积分牌：角色名 %s 与文件名不一致，按内容找到 %s/%s.d2s", g_name, e->d_name, e->d_name); break; }
+        }
+        closedir(dd);
+    }
+    if (!g_cfile_ok) strlcpy(g_cfile, g_name, sizeof g_cfile);   // 没找到：先按原名，下次再试 | not found: keep the name, retry later
+}
+static int file_path(char *out, size_t cap) { const char *w = dm_save_workdir(); if (!w || !g_name[0]) return 0; charfile_resolve(w); snprintf(out, cap, "%s/%s/%s.sw_kills", w, g_cfile, g_cfile); return 1; }
 static void load(void) {
     memset(S, 0, sizeof S); char p[1200], ln[256]; if (!file_path(p, sizeof p)) return; FILE *f = fopen(p, "r"); if (!f) { LOG("刷怪积分牌：「%s」还没有记录（%s）", g_name, p); return; } int n = 0;
     while (fgets(ln, sizeof ln, f)) { char key[40]; int d, c, b, la = 0, nt = 0, uq = 0, st = 0; long long t, sum = 0;   // 第 1 版只有前 5 列，后几列缺省 0 | Version 1 has only the first 5 columns; the later columns default to 0
@@ -152,7 +184,7 @@ void dm_kills_tick(uint64_t G, uint64_t player, uint8_t *main_base) {
     uint32_t t = *(volatile uint32_t *)(uintptr_t)(G + 0x170);
     if (G != g_G || t < g_last_t) { g_G = G; nE = 0; nP = 0; g_maxit = 0; memset(GS, 0, sizeof GS); g_name[0] = 0; }   // 新的一局（认法同首领连战：G 变了或拍号倒退） | A new run (identified the same way as boss rush: G changed or the tick number went backwards)
     g_last_t = t;
-    if (!g_name[0]) { uint64_t pd = rd(player + 0x10); if (!pd) return; char nm[64]; strlcpy(nm, (const char *)(uintptr_t)pd, sizeof nm); if (!nm[0] || strchr(nm, '/')) return; strlcpy(g_name, nm, sizeof g_name); load(); }
+    if (!g_name[0]) { uint64_t pd = rd(player + 0x10); if (!pd) return; char nm[64]; strlcpy(nm, (const char *)(uintptr_t)pd, sizeof nm); if (!nm[0] || strchr(nm, '/')) return; strlcpy(g_name, nm, sizeof g_name); g_cfile_ok = 0; load(); }
     int d = *(uint8_t *)(uintptr_t)(G + 0x104); if (d > 2) return;
     // 测试开关 DM_TEST_SLAY=<拍>（造现场用，配 DM_TEST_SPAWN 刷名单上的怪、按键脚本去打）：到拍把名单上活着的单位生命设成 1 点（同时算开打），玩家一下就打死
     // Test switch DM_TEST_SLAY=<tick> (for test setup; combine with DM_TEST_SPAWN to spawn listed monsters and a key script to fight them): at that tick, set the life of living listed units to 1 point (also counts as the fight starting) so the player kills them in one hit
