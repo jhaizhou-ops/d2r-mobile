@@ -250,7 +250,7 @@ for key in keys:
 chunks = [keys[i::NJ] for i in range(NJ)]
 def xl(ch):
     jp = os.path.join(work, f'job_{abs(hash(ch[0]))}.json'); json.dump([jobs[k] for k in ch], open(jp, 'w'))
-    return subprocess.run([XLATE, jp, work], capture_output=True, text=True)
+    return subprocess.run([XLATE, jp, work], capture_output=True, text=True, errors='replace')
 with cf.ThreadPoolExecutor(NJ) as ex: xr = list(ex.map(xl, [c for c in chunks if c]))
 xerr = {}
 for r in xr:
@@ -264,10 +264,10 @@ def one(key):
     spv = rewrite(open(os.path.join(work, key + '.spv'), 'rb').read(), stage)
     f1, f2 = os.path.join(work, key + '.r.spv'), os.path.join(work, key + '.t.spv')
     open(f1, 'wb').write(spv)
-    r = subprocess.run([OPT, '--trim-capabilities', f1, '-o', f2], capture_output=True, text=True)
+    r = subprocess.run([OPT, '--trim-capabilities', f1, '-o', f2], capture_output=True, text=True, errors='replace')
     if r.returncode: return key, 'spirv-opt 失败', r.stderr.strip()[:160]
     spv = add_format_caps(open(f2, 'rb').read()); open(f2, 'wb').write(spv)
-    r = subprocess.run([VAL, '--target-env', 'vulkan1.1', f2], capture_output=True, text=True)
+    r = subprocess.run([VAL, '--target-env', 'vulkan1.1', f2], capture_output=True, text=True, errors='replace')
     if r.returncode: return key, 'spirv-val 失败', r.stderr.strip().splitlines()[0][:160] if r.stderr.strip() else '?'
     spv = open(f2, 'rb').read()
     try: vk = export(key, stage, c1s[key], spv, json.load(open(os.path.join(work, key + '.res.json'))))
