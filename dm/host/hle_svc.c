@@ -5,6 +5,7 @@
 #include "dm.h"
 #include "hle.h"
 #include "dm_port.h"
+#include <stdio.h>
 #include <stdatomic.h>
 #include <sys/mman.h>
 #include <errno.h>
@@ -221,6 +222,9 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
         LOG("Break#%d reason=%#llx Result=%#x svc 位于 %s+%#llx", ++nb, regs[0], res, mm ? mm->name : "?", orig_addr);
         dm_backtrace(regs[29]);
         if (regs[0] & 0x80000000ull) return 0;   // 仅通知，可继续 | notification only, can continue
+        // _exit 不刷 stdio：先把刚写的日志/回溯刷出去。 | _exit does not flush stdio: flush the log and backtrace first.
+        fflush(NULL);
+        fsync(1); fsync(2);
         _exit(42);
     }
     case 0x1E: regs[0] = 0; regs[1] = guest_ns() * 12 / 625; return 0;   // GetSystemTick
