@@ -23,6 +23,7 @@
 #include <errno.h>
 #include <jni.h>
 #include "vulkan_present.h"
+#include "dm_vk_dispatch.h"
 #include "touch_android.h"
 #include "front_android.h"
 #include "lifecycle_dispatch.h"
@@ -222,6 +223,10 @@ JNIEXPORT jint JNICALL Java_com_xiaoboluo_d2r_DmActivity_nativeStart(JNIEnv *env
     log_init();
     dm_sharelog_init(share_log);
     load_env_file(g_runtime);
+    // 默认系统 Vulkan 驱动；只有 files/dm/env 里的 DM_VK_DRIVER（玩家自备驱动路径/名字）才加载第三方驱动。
+    // Default is the system Vulkan driver; only DM_VK_DRIVER in files/dm/env (a player-supplied driver path or name) loads another.
+    { int vkrc = dm_vk_dispatch_boot(); LOG("boot: Vulkan driver rc=%d (%s)", vkrc,
+        dm_vk_dispatch_is_custom() ? dm_vk_dispatch_driver_name() : "system"); }
     LOG("boot: 内部目录 %s，外部目录 %s，资源 %s，系统语言 %s", g_files, g_ext, g_src, lg);
     char romfs[1100], save[1100], temp[1100];
     snprintf(romfs, sizeof romfs, "%s/romfs", g_files); snprintf(save, sizeof save, "%s/save", g_files); snprintf(temp, sizeof temp, "%s/temp", g_files);

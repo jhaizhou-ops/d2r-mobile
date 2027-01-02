@@ -25,6 +25,21 @@ endforeach()
 add_subdirectory(../third_party/spirv-tools ${CMAKE_CURRENT_BINARY_DIR}/spirv-tools)   # 先于引擎：Adreno 750 载入时内联辅助函数 | before the engine: Adreno 750 helper inlining at load
 add_subdirectory(../gfx/vulkan ${CMAKE_CURRENT_BINARY_DIR}/vulkan)
 
+# Vulkan 驱动切换：强制预包含 dispatch 头，把引擎所有 vk* 调用接到可切换函数表；
+# 默认系统驱动，只有 DM_VK_DRIVER 指向玩家自备驱动时才加载第三方驱动。仅 Android 构建走这里。
+# Vulkan driver switch: force-include a dispatch header so every vk* call in the engine goes through a
+# swappable function table. The system driver is the default; only DM_VK_DRIVER (a player-supplied driver)
+# loads a third-party driver. Android-only build wiring.
+target_compile_options(dm_vulkan_engine PRIVATE
+  "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/dm_vk_dispatch.h>")
+target_include_directories(dm_vulkan_engine PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_sources(dm_vulkan_engine PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/dm_vk_icd.c)
+# AdrenoTools (BSD-2-Clause): namespace bypass + hooks to load a third-party Vulkan driver on top of the
+# system libvulkan.so. Only needed when DM_VK_DRIVER is set.
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+add_subdirectory(third_party/adrenotools)
+target_link_libraries(dm_vulkan_engine PRIVATE adrenotools)
+
 set(DM ${CMAKE_CURRENT_SOURCE_DIR}/..)
 set(HOST ${DM}/host)
 if(NOT DM_GEN_DIR OR NOT EXISTS ${DM_GEN_DIR}/dm_vault_tab.h)
@@ -102,6 +117,8 @@ target_include_directories(dmcore PUBLIC ${DM}/ios/Sources)
 # Same optimization level as the Makefile (-O1 -g); dm_android_compat.h force-included; -fno-strict-aliasing matches the host's habit of reading and writing guest memory under Apple clang's default behaviour
 set(DM_CFLAGS -O1 -g -Wall -Wno-unused-function -fno-strict-aliasing -include ${CMAKE_CURRENT_SOURCE_DIR}/compat/include/dm_android_compat.h)
 target_compile_options(dmcore PUBLIC $<$<COMPILE_LANGUAGE:C>:${DM_CFLAGS} -std=gnu17>)
+target_compile_options(dmcore PUBLIC
+  "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/dm_vk_dispatch.h>")
 target_link_libraries(dmcore PUBLIC dm_vulkan_engine aaudio android log m dl)
 
 # 可选：FFmpeg 解码过场视频（WebM/VP8 -> NV12），与 iOS 的 MOVIE_FFMPEG=1 同一条宿主实现。

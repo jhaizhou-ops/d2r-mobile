@@ -1,0 +1,283 @@
+/* dm_vk_dispatch.h —— 自动生成，请勿手改
+ *
+ * 作用：把引擎里所有 vk* 调用重定向到 dm_vk_icd.c 维护的函数表，
+ *       从而可以在「系统 Adreno 驱动」与「内置 Turnip 驱动」之间切换。
+ *
+ * 用法：编译时加 -include dm_vk_dispatch.h（强制预包含），源码零改动。
+ */
+#pragma once
+
+#ifndef VK_USE_PLATFORM_ANDROID_KHR
+#define VK_USE_PLATFORM_ANDROID_KHR 1
+#endif
+#include <vulkan/vulkan.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---- 函数表（由 dm_vk_icd.c 填写）---- */
+extern PFN_vkAcquireNextImageKHR dm_p_vkAcquireNextImageKHR;
+extern PFN_vkAllocateCommandBuffers dm_p_vkAllocateCommandBuffers;
+extern PFN_vkAllocateDescriptorSets dm_p_vkAllocateDescriptorSets;
+extern PFN_vkAllocateMemory dm_p_vkAllocateMemory;
+extern PFN_vkBeginCommandBuffer dm_p_vkBeginCommandBuffer;
+extern PFN_vkBindBufferMemory dm_p_vkBindBufferMemory;
+extern PFN_vkBindImageMemory dm_p_vkBindImageMemory;
+extern PFN_vkCmdBeginQuery dm_p_vkCmdBeginQuery;
+extern PFN_vkCmdBeginRenderPass dm_p_vkCmdBeginRenderPass;
+extern PFN_vkCmdBindDescriptorSets dm_p_vkCmdBindDescriptorSets;
+extern PFN_vkCmdBindIndexBuffer dm_p_vkCmdBindIndexBuffer;
+extern PFN_vkCmdBindPipeline dm_p_vkCmdBindPipeline;
+extern PFN_vkCmdBindVertexBuffers dm_p_vkCmdBindVertexBuffers;
+extern PFN_vkCmdBlitImage dm_p_vkCmdBlitImage;
+extern PFN_vkCmdClearAttachments dm_p_vkCmdClearAttachments;
+extern PFN_vkCmdClearColorImage dm_p_vkCmdClearColorImage;
+extern PFN_vkCmdClearDepthStencilImage dm_p_vkCmdClearDepthStencilImage;
+extern PFN_vkCmdCopyBuffer dm_p_vkCmdCopyBuffer;
+extern PFN_vkCmdCopyBufferToImage dm_p_vkCmdCopyBufferToImage;
+extern PFN_vkCmdCopyImage dm_p_vkCmdCopyImage;
+extern PFN_vkCmdCopyImageToBuffer dm_p_vkCmdCopyImageToBuffer;
+extern PFN_vkCmdCopyQueryPoolResults dm_p_vkCmdCopyQueryPoolResults;
+extern PFN_vkCmdDispatch dm_p_vkCmdDispatch;
+extern PFN_vkCmdDraw dm_p_vkCmdDraw;
+extern PFN_vkCmdDrawIndexed dm_p_vkCmdDrawIndexed;
+extern PFN_vkCmdEndQuery dm_p_vkCmdEndQuery;
+extern PFN_vkCmdEndRenderPass dm_p_vkCmdEndRenderPass;
+extern PFN_vkCmdFillBuffer dm_p_vkCmdFillBuffer;
+extern PFN_vkCmdPipelineBarrier dm_p_vkCmdPipelineBarrier;
+extern PFN_vkCmdPushConstants dm_p_vkCmdPushConstants;
+extern PFN_vkCmdResetQueryPool dm_p_vkCmdResetQueryPool;
+extern PFN_vkCmdResolveImage dm_p_vkCmdResolveImage;
+extern PFN_vkCmdSetScissor dm_p_vkCmdSetScissor;
+extern PFN_vkCmdSetViewport dm_p_vkCmdSetViewport;
+extern PFN_vkCmdWriteTimestamp dm_p_vkCmdWriteTimestamp;
+extern PFN_vkCreateAndroidSurfaceKHR dm_p_vkCreateAndroidSurfaceKHR;
+extern PFN_vkCreateBuffer dm_p_vkCreateBuffer;
+extern PFN_vkCreateBufferView dm_p_vkCreateBufferView;
+extern PFN_vkCreateCommandPool dm_p_vkCreateCommandPool;
+extern PFN_vkCreateComputePipelines dm_p_vkCreateComputePipelines;
+extern PFN_vkCreateDescriptorPool dm_p_vkCreateDescriptorPool;
+extern PFN_vkCreateDescriptorSetLayout dm_p_vkCreateDescriptorSetLayout;
+extern PFN_vkCreateDescriptorUpdateTemplate dm_p_vkCreateDescriptorUpdateTemplate;
+extern PFN_vkCreateFence dm_p_vkCreateFence;
+extern PFN_vkCreateFramebuffer dm_p_vkCreateFramebuffer;
+extern PFN_vkCreateGraphicsPipelines dm_p_vkCreateGraphicsPipelines;
+extern PFN_vkCreateImage dm_p_vkCreateImage;
+extern PFN_vkCreateImageView dm_p_vkCreateImageView;
+extern PFN_vkCreatePipelineCache dm_p_vkCreatePipelineCache;
+extern PFN_vkCreatePipelineLayout dm_p_vkCreatePipelineLayout;
+extern PFN_vkCreateQueryPool dm_p_vkCreateQueryPool;
+extern PFN_vkCreateRenderPass dm_p_vkCreateRenderPass;
+extern PFN_vkCreateSampler dm_p_vkCreateSampler;
+extern PFN_vkCreateSemaphore dm_p_vkCreateSemaphore;
+extern PFN_vkCreateShaderModule dm_p_vkCreateShaderModule;
+extern PFN_vkCreateSwapchainKHR dm_p_vkCreateSwapchainKHR;
+extern PFN_vkDestroyBuffer dm_p_vkDestroyBuffer;
+extern PFN_vkDestroyBufferView dm_p_vkDestroyBufferView;
+extern PFN_vkDestroyCommandPool dm_p_vkDestroyCommandPool;
+extern PFN_vkDestroyDescriptorPool dm_p_vkDestroyDescriptorPool;
+extern PFN_vkDestroyDescriptorSetLayout dm_p_vkDestroyDescriptorSetLayout;
+extern PFN_vkDestroyDescriptorUpdateTemplate dm_p_vkDestroyDescriptorUpdateTemplate;
+extern PFN_vkDestroyFence dm_p_vkDestroyFence;
+extern PFN_vkDestroyFramebuffer dm_p_vkDestroyFramebuffer;
+extern PFN_vkDestroyImage dm_p_vkDestroyImage;
+extern PFN_vkDestroyImageView dm_p_vkDestroyImageView;
+extern PFN_vkDestroyInstance dm_p_vkDestroyInstance;
+extern PFN_vkDestroyPipeline dm_p_vkDestroyPipeline;
+extern PFN_vkDestroyPipelineCache dm_p_vkDestroyPipelineCache;
+extern PFN_vkDestroyPipelineLayout dm_p_vkDestroyPipelineLayout;
+extern PFN_vkDestroyQueryPool dm_p_vkDestroyQueryPool;
+extern PFN_vkDestroyRenderPass dm_p_vkDestroyRenderPass;
+extern PFN_vkDestroySampler dm_p_vkDestroySampler;
+extern PFN_vkDestroySemaphore dm_p_vkDestroySemaphore;
+extern PFN_vkDestroyShaderModule dm_p_vkDestroyShaderModule;
+extern PFN_vkDestroySurfaceKHR dm_p_vkDestroySurfaceKHR;
+extern PFN_vkDestroySwapchainKHR dm_p_vkDestroySwapchainKHR;
+extern PFN_vkDeviceWaitIdle dm_p_vkDeviceWaitIdle;
+extern PFN_vkEndCommandBuffer dm_p_vkEndCommandBuffer;
+extern PFN_vkEnumerateDeviceExtensionProperties dm_p_vkEnumerateDeviceExtensionProperties;
+extern PFN_vkEnumeratePhysicalDevices dm_p_vkEnumeratePhysicalDevices;
+extern PFN_vkFlushMappedMemoryRanges dm_p_vkFlushMappedMemoryRanges;
+extern PFN_vkFreeMemory dm_p_vkFreeMemory;
+extern PFN_vkGetBufferMemoryRequirements dm_p_vkGetBufferMemoryRequirements;
+extern PFN_vkGetDeviceProcAddr dm_p_vkGetDeviceProcAddr;
+extern PFN_vkGetDeviceQueue dm_p_vkGetDeviceQueue;
+extern PFN_vkGetFenceStatus dm_p_vkGetFenceStatus;
+extern PFN_vkGetImageMemoryRequirements dm_p_vkGetImageMemoryRequirements;
+extern PFN_vkGetPhysicalDeviceFeatures dm_p_vkGetPhysicalDeviceFeatures;
+extern PFN_vkGetPhysicalDeviceFeatures2 dm_p_vkGetPhysicalDeviceFeatures2;
+extern PFN_vkGetPhysicalDeviceFormatProperties dm_p_vkGetPhysicalDeviceFormatProperties;
+extern PFN_vkGetPhysicalDeviceFormatProperties2 dm_p_vkGetPhysicalDeviceFormatProperties2;
+extern PFN_vkGetPhysicalDeviceImageFormatProperties dm_p_vkGetPhysicalDeviceImageFormatProperties;
+extern PFN_vkGetPhysicalDeviceMemoryProperties dm_p_vkGetPhysicalDeviceMemoryProperties;
+extern PFN_vkGetPhysicalDeviceProperties dm_p_vkGetPhysicalDeviceProperties;
+extern PFN_vkGetPhysicalDeviceProperties2 dm_p_vkGetPhysicalDeviceProperties2;
+extern PFN_vkGetPhysicalDeviceQueueFamilyProperties dm_p_vkGetPhysicalDeviceQueueFamilyProperties;
+extern PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR dm_p_vkGetPhysicalDeviceSurfaceCapabilitiesKHR;
+extern PFN_vkGetPhysicalDeviceSurfaceFormatsKHR dm_p_vkGetPhysicalDeviceSurfaceFormatsKHR;
+extern PFN_vkGetPhysicalDeviceSurfaceSupportKHR dm_p_vkGetPhysicalDeviceSurfaceSupportKHR;
+extern PFN_vkGetPipelineCacheData dm_p_vkGetPipelineCacheData;
+extern PFN_vkGetQueryPoolResults dm_p_vkGetQueryPoolResults;
+extern PFN_vkGetSwapchainImagesKHR dm_p_vkGetSwapchainImagesKHR;
+extern PFN_vkInvalidateMappedMemoryRanges dm_p_vkInvalidateMappedMemoryRanges;
+extern PFN_vkMapMemory dm_p_vkMapMemory;
+extern PFN_vkQueuePresentKHR dm_p_vkQueuePresentKHR;
+extern PFN_vkQueueSubmit dm_p_vkQueueSubmit;
+extern PFN_vkQueueWaitIdle dm_p_vkQueueWaitIdle;
+extern PFN_vkResetCommandBuffer dm_p_vkResetCommandBuffer;
+extern PFN_vkResetCommandPool dm_p_vkResetCommandPool;
+extern PFN_vkResetFences dm_p_vkResetFences;
+extern PFN_vkUnmapMemory dm_p_vkUnmapMemory;
+extern PFN_vkUpdateDescriptorSetWithTemplate dm_p_vkUpdateDescriptorSetWithTemplate;
+extern PFN_vkUpdateDescriptorSets dm_p_vkUpdateDescriptorSets;
+extern PFN_vkWaitForFences dm_p_vkWaitForFences;
+extern PFN_vkCreateDevice dm_p_vkCreateDevice;
+extern PFN_vkCreateInstance dm_p_vkCreateInstance;
+extern PFN_vkDestroyDevice dm_p_vkDestroyDevice;
+
+/* ---- 表的装载与切换 ---- */
+/* 用系统 Vulkan loader（原厂驱动）。成功返回 0 */
+int dm_vk_dispatch_use_system(void);
+/* 直接加载一个 ICD/HAL 驱动 .so（内置 Turnip）。成功返回 0，失败返回负数 */
+int dm_vk_dispatch_load_icd(const char *path);
+/* 启动时装表：DM_VK_DRIVER 指定则用内置驱动，否则用系统。成功返回 0 */
+int dm_vk_dispatch_boot(void);
+/* 当前用的是不是内置驱动（1/0），以及驱动名（可能为 NULL） */
+int dm_vk_dispatch_is_custom(void);
+const char *dm_vk_dispatch_driver_name(void);
+
+/* vkCreateDevice / vkDestroyDevice 包一层：建完设备后重填 device 级函数。
+ * 注意：这两个声明必须在 extern "C" 块内，否则 C++ 编译单元会按 C++ 修饰名引用，
+ * 与 dm_vk_icd.c（C）里的定义对不上，链接时报 undefined symbol。 */
+VkResult dm_vk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
+                            const VkAllocationCallbacks *pAllocator, VkInstance *pInstance);
+VkResult dm_vk_CreateDevice(VkPhysicalDevice physicalDevice,
+                             const VkDeviceCreateInfo *pCreateInfo,
+                             const VkAllocationCallbacks *pAllocator, VkDevice *pDevice);
+void dm_vk_DestroyDevice(VkDevice device, const VkAllocationCallbacks *pAllocator);
+
+#ifdef __cplusplus
+}
+#endif
+
+/* ---- 宏映射：之后所有 vk*() 调用都走我们的表 ---- */
+#define vkAcquireNextImageKHR dm_p_vkAcquireNextImageKHR
+#define vkAllocateCommandBuffers dm_p_vkAllocateCommandBuffers
+#define vkAllocateDescriptorSets dm_p_vkAllocateDescriptorSets
+#define vkAllocateMemory dm_p_vkAllocateMemory
+#define vkBeginCommandBuffer dm_p_vkBeginCommandBuffer
+#define vkBindBufferMemory dm_p_vkBindBufferMemory
+#define vkBindImageMemory dm_p_vkBindImageMemory
+#define vkCmdBeginQuery dm_p_vkCmdBeginQuery
+#define vkCmdBeginRenderPass dm_p_vkCmdBeginRenderPass
+#define vkCmdBindDescriptorSets dm_p_vkCmdBindDescriptorSets
+#define vkCmdBindIndexBuffer dm_p_vkCmdBindIndexBuffer
+#define vkCmdBindPipeline dm_p_vkCmdBindPipeline
+#define vkCmdBindVertexBuffers dm_p_vkCmdBindVertexBuffers
+#define vkCmdBlitImage dm_p_vkCmdBlitImage
+#define vkCmdClearAttachments dm_p_vkCmdClearAttachments
+#define vkCmdClearColorImage dm_p_vkCmdClearColorImage
+#define vkCmdClearDepthStencilImage dm_p_vkCmdClearDepthStencilImage
+#define vkCmdCopyBuffer dm_p_vkCmdCopyBuffer
+#define vkCmdCopyBufferToImage dm_p_vkCmdCopyBufferToImage
+#define vkCmdCopyImage dm_p_vkCmdCopyImage
+#define vkCmdCopyImageToBuffer dm_p_vkCmdCopyImageToBuffer
+#define vkCmdCopyQueryPoolResults dm_p_vkCmdCopyQueryPoolResults
+#define vkCmdDispatch dm_p_vkCmdDispatch
+#define vkCmdDraw dm_p_vkCmdDraw
+#define vkCmdDrawIndexed dm_p_vkCmdDrawIndexed
+#define vkCmdEndQuery dm_p_vkCmdEndQuery
+#define vkCmdEndRenderPass dm_p_vkCmdEndRenderPass
+#define vkCmdFillBuffer dm_p_vkCmdFillBuffer
+#define vkCmdPipelineBarrier dm_p_vkCmdPipelineBarrier
+#define vkCmdPushConstants dm_p_vkCmdPushConstants
+#define vkCmdResetQueryPool dm_p_vkCmdResetQueryPool
+#define vkCmdResolveImage dm_p_vkCmdResolveImage
+#define vkCmdSetScissor dm_p_vkCmdSetScissor
+#define vkCmdSetViewport dm_p_vkCmdSetViewport
+#define vkCmdWriteTimestamp dm_p_vkCmdWriteTimestamp
+#define vkCreateAndroidSurfaceKHR dm_p_vkCreateAndroidSurfaceKHR
+#define vkCreateBuffer dm_p_vkCreateBuffer
+#define vkCreateBufferView dm_p_vkCreateBufferView
+#define vkCreateCommandPool dm_p_vkCreateCommandPool
+#define vkCreateComputePipelines dm_p_vkCreateComputePipelines
+#define vkCreateDescriptorPool dm_p_vkCreateDescriptorPool
+#define vkCreateDescriptorSetLayout dm_p_vkCreateDescriptorSetLayout
+#define vkCreateDescriptorUpdateTemplate dm_p_vkCreateDescriptorUpdateTemplate
+#define vkCreateFence dm_p_vkCreateFence
+#define vkCreateFramebuffer dm_p_vkCreateFramebuffer
+#define vkCreateGraphicsPipelines dm_p_vkCreateGraphicsPipelines
+#define vkCreateImage dm_p_vkCreateImage
+#define vkCreateImageView dm_p_vkCreateImageView
+#define vkCreatePipelineCache dm_p_vkCreatePipelineCache
+#define vkCreatePipelineLayout dm_p_vkCreatePipelineLayout
+#define vkCreateQueryPool dm_p_vkCreateQueryPool
+#define vkCreateRenderPass dm_p_vkCreateRenderPass
+#define vkCreateSampler dm_p_vkCreateSampler
+#define vkCreateSemaphore dm_p_vkCreateSemaphore
+#define vkCreateShaderModule dm_p_vkCreateShaderModule
+#define vkCreateSwapchainKHR dm_p_vkCreateSwapchainKHR
+#define vkDestroyBuffer dm_p_vkDestroyBuffer
+#define vkDestroyBufferView dm_p_vkDestroyBufferView
+#define vkDestroyCommandPool dm_p_vkDestroyCommandPool
+#define vkDestroyDescriptorPool dm_p_vkDestroyDescriptorPool
+#define vkDestroyDescriptorSetLayout dm_p_vkDestroyDescriptorSetLayout
+#define vkDestroyDescriptorUpdateTemplate dm_p_vkDestroyDescriptorUpdateTemplate
+#define vkDestroyFence dm_p_vkDestroyFence
+#define vkDestroyFramebuffer dm_p_vkDestroyFramebuffer
+#define vkDestroyImage dm_p_vkDestroyImage
+#define vkDestroyImageView dm_p_vkDestroyImageView
+#define vkDestroyInstance dm_p_vkDestroyInstance
+#define vkDestroyPipeline dm_p_vkDestroyPipeline
+#define vkDestroyPipelineCache dm_p_vkDestroyPipelineCache
+#define vkDestroyPipelineLayout dm_p_vkDestroyPipelineLayout
+#define vkDestroyQueryPool dm_p_vkDestroyQueryPool
+#define vkDestroyRenderPass dm_p_vkDestroyRenderPass
+#define vkDestroySampler dm_p_vkDestroySampler
+#define vkDestroySemaphore dm_p_vkDestroySemaphore
+#define vkDestroyShaderModule dm_p_vkDestroyShaderModule
+#define vkDestroySurfaceKHR dm_p_vkDestroySurfaceKHR
+#define vkDestroySwapchainKHR dm_p_vkDestroySwapchainKHR
+#define vkDeviceWaitIdle dm_p_vkDeviceWaitIdle
+#define vkEndCommandBuffer dm_p_vkEndCommandBuffer
+#define vkEnumerateDeviceExtensionProperties dm_p_vkEnumerateDeviceExtensionProperties
+#define vkEnumeratePhysicalDevices dm_p_vkEnumeratePhysicalDevices
+#define vkFlushMappedMemoryRanges dm_p_vkFlushMappedMemoryRanges
+#define vkFreeMemory dm_p_vkFreeMemory
+#define vkGetBufferMemoryRequirements dm_p_vkGetBufferMemoryRequirements
+#define vkGetDeviceProcAddr dm_p_vkGetDeviceProcAddr
+#define vkGetDeviceQueue dm_p_vkGetDeviceQueue
+#define vkGetFenceStatus dm_p_vkGetFenceStatus
+#define vkGetImageMemoryRequirements dm_p_vkGetImageMemoryRequirements
+#define vkGetPhysicalDeviceFeatures dm_p_vkGetPhysicalDeviceFeatures
+#define vkGetPhysicalDeviceFeatures2 dm_p_vkGetPhysicalDeviceFeatures2
+#define vkGetPhysicalDeviceFormatProperties dm_p_vkGetPhysicalDeviceFormatProperties
+#define vkGetPhysicalDeviceFormatProperties2 dm_p_vkGetPhysicalDeviceFormatProperties2
+#define vkGetPhysicalDeviceImageFormatProperties dm_p_vkGetPhysicalDeviceImageFormatProperties
+#define vkGetPhysicalDeviceMemoryProperties dm_p_vkGetPhysicalDeviceMemoryProperties
+#define vkGetPhysicalDeviceProperties dm_p_vkGetPhysicalDeviceProperties
+#define vkGetPhysicalDeviceProperties2 dm_p_vkGetPhysicalDeviceProperties2
+#define vkGetPhysicalDeviceQueueFamilyProperties dm_p_vkGetPhysicalDeviceQueueFamilyProperties
+#define vkGetPhysicalDeviceSurfaceCapabilitiesKHR dm_p_vkGetPhysicalDeviceSurfaceCapabilitiesKHR
+#define vkGetPhysicalDeviceSurfaceFormatsKHR dm_p_vkGetPhysicalDeviceSurfaceFormatsKHR
+#define vkGetPhysicalDeviceSurfaceSupportKHR dm_p_vkGetPhysicalDeviceSurfaceSupportKHR
+#define vkGetPipelineCacheData dm_p_vkGetPipelineCacheData
+#define vkGetQueryPoolResults dm_p_vkGetQueryPoolResults
+#define vkGetSwapchainImagesKHR dm_p_vkGetSwapchainImagesKHR
+#define vkInvalidateMappedMemoryRanges dm_p_vkInvalidateMappedMemoryRanges
+#define vkMapMemory dm_p_vkMapMemory
+#define vkQueuePresentKHR dm_p_vkQueuePresentKHR
+#define vkQueueSubmit dm_p_vkQueueSubmit
+#define vkQueueWaitIdle dm_p_vkQueueWaitIdle
+#define vkResetCommandBuffer dm_p_vkResetCommandBuffer
+#define vkResetCommandPool dm_p_vkResetCommandPool
+#define vkResetFences dm_p_vkResetFences
+#define vkUnmapMemory dm_p_vkUnmapMemory
+#define vkUpdateDescriptorSetWithTemplate dm_p_vkUpdateDescriptorSetWithTemplate
+#define vkUpdateDescriptorSets dm_p_vkUpdateDescriptorSets
+#define vkWaitForFences dm_p_vkWaitForFences
+
+#define vkCreateInstance dm_vk_CreateInstance
+#define vkCreateDevice dm_vk_CreateDevice
+#define vkDestroyDevice dm_vk_DestroyDevice
