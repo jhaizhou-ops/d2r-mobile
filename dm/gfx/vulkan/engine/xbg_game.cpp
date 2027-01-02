@@ -4544,7 +4544,7 @@ extern "C" int xbg_game_initialize(const xbg_game_config *c,char *error,size_t b
       pipeguard::retry_uninlined=inline_helpers && (marker || xbg_adreno_inline_is_new(properties.vendorID,properties.deviceName,properties.deviceID,fragment_subgroups));
       xbg_logf("NVN shaders with subgroup helpers are inlined at load=%d (marker gfx-inline)",int(inline_helpers));}
      {FILE *q=fopen((base+"/gfx-dispatch-guard").c_str(),"rb");const bool present=q!=nullptr;int c=-1;if(q){c=fgetc(q);fclose(q);}
-      dispatch_guard=xbg_adreno_dispatch_guard_option(present,c,getenv("DM_GFX_DISPATCH_GUARD"),xbg_adreno_dispatch_overruns(properties.vendorID,properties.deviceName,properties.deviceID));
+      dispatch_guard=xbg_adreno_dispatch_guard_option(present,c,getenv("DM_GFX_DISPATCH_GUARD"),xbg_adreno_dispatch_overruns(properties.vendorID,properties.deviceName,properties.deviceID,properties.driverVersion));
       xbg_logf("NVN compute shaders return at once outside the dispatched range=%d (marker gfx-dispatch-guard)",int(dispatch_guard));}}
     {std::string dir=cfg.shader_directory;size_t cut=dir.find_last_of('/');std::string base=cut==std::string::npos?dir:dir.substr(0,cut);
      auto dm=[&](const char *marker,const char *env){FILE *q=fopen((base+marker).c_str(),"rb");bool on=false;if(q){on=fgetc(q)!='0';fclose(q);}else if(const char *e=getenv(env))on=atoi(e)!=0;return on;};

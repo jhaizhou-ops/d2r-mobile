@@ -129,12 +129,23 @@ int main(){
     CHECK(!xbg_adreno_rewrite_option(false,-1,nullptr,false));
     CHECK(xbg_adreno_rewrite_option(false,-1,"2",false));
 
-    // 派发范围检查：只有高通 8xx 缺省开。
-    // The dispatch-range check: on by default on Qualcomm's 8xx only.
+    // 派发范围检查：高通 8xx 与 722 缺省开。
+    // The dispatch-range check: on by default on Qualcomm's 8xx and the 722.
     CHECK(xbg_adreno_dispatch_overruns(0x5143,"Adreno (TM) 830"));
     CHECK(xbg_adreno_dispatch_overruns(0x5143,"Adreno (TM) 800"));
     CHECK(xbg_adreno_dispatch_overruns(0x5143,"Adreno 840"));
     CHECK(xbg_adreno_dispatch_overruns(0x5143,"Adreno (TM) 899"));
+    // 另加 722（#320），只在 0x8032 这一支驱动上；没报型号时按设备号认；它两边的 720、730 不变
+    // The 722 is added (#320), only with a driver from the 0x8032 branch; recognised by device ID when the name has no model;
+    // the 720 and 730 on either side are unchanged
+    CHECK(xbg_adreno_dispatch_overruns(0x5143,"Adreno (TM) 722",0x43020100,0x80320049));
+    CHECK(xbg_adreno_dispatch_overruns(0x5143,"Adreno (TM) 22",0x43020100,0x80320049));
+    CHECK(!xbg_adreno_dispatch_overruns(0x5143,"Adreno (TM) 722",0x43020100,0x8026705f));
+    CHECK(!xbg_adreno_dispatch_overruns(0x5143,"Adreno (TM) 722"));
+    CHECK(!xbg_adreno_dispatch_overruns(0x5143,"Adreno (TM) 720",0x43020000,0x80320049));
+    CHECK(!xbg_adreno_dispatch_overruns(0x5143,"Adreno (TM) 730",0x07030002,0x80320049));
+    CHECK(xbg_adreno_dispatch_overruns(0x5143,"Adreno (TM) 830",0x44050001,0x8026705f));
+    CHECK(!xbg_adreno_dispatch_overruns(0x5143,"Adreno (TM) 720"));
     CHECK(!xbg_adreno_dispatch_overruns(0x5143,"Adreno (TM) 730"));
     CHECK(!xbg_adreno_dispatch_overruns(0x5143,"Adreno (TM) 750"));
     CHECK(!xbg_adreno_dispatch_overruns(0x5143,"Adreno (TM) 799"));
@@ -157,6 +168,6 @@ int main(){
     CHECK(!xbg_adreno_dispatch_guard_option(false,-1,nullptr,false));
 
     if(failures){printf("FAIL %d check(s)\n",failures);return 1;}
-    printf("PASS Adreno policy: 720 and 740-799 default off, 6xx, 735 and 750-799 inline helpers (6xx and 735 retry old skips), 8xx dispatch guard, other vendors unchanged, marker file still wins\n");
+    printf("PASS Adreno policy: 720 and 740-799 default off, 6xx, 735 and 750-799 inline helpers (6xx and 735 retry old skips), 8xx and 722 dispatch guard, other vendors unchanged, marker file still wins\n");
     return 0;
 }
