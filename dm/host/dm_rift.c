@@ -43,6 +43,8 @@
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <dirent.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -130,7 +132,37 @@ const char *dm_save_workdir(void);
 enum { RIFT_UNLOCK0 = 8 };   // 没通关过的角色也能选 1–8 层；进度按角色存（<存档>/<角色名>/<角色名>.sw_rift），不跨角色 | Characters that have never cleared can also select levels 1–8; progress is stored per character (<save>/<character name>/<character name>.sw_rift), not shared across characters
 static struct { int tier, best, clears, deaths, unlock, gift, pts; unsigned ms, sunder; int fast[101]; } R;   // gift = 首次进秘境的彩虹刻面已送；pts = 通关点数已发到最高通关第几层 | gift = the Rainbow Facet for the first Rift entry has been given; pts = the highest cleared level up to which clear points have been granted
 static struct { pthread_mutex_t mu; int dirty; uint64_t wrote; char who[64]; __typeof__(R) snap; } RS = { .mu = PTHREAD_MUTEX_INITIALIZER };
-static int rec_path(char *o, size_t n) { const char *w = dm_save_workdir(); if (!w || !K.who[0]) return 0; snprintf(o, n, "%s/%s/%s.sw_rift", w, K.who, K.who); return 1; }
+// 磁盘上的角色文件基名：改过文件名的存档与内部名不同（如 AABBCC/AABBCC.d2s 的内部名仍是原名），
+// 侧文件路径要按磁盘上的目录名拼；只看内部名会拼出不存在的目录。
+// On-disk character base name: a renamed save differs from the internal name (e.g. AABBCC/AABBCC.d2s still holds the original
+// name inside). The sidecar path has to use the directory name on disk; the internal name alone points at a directory that does not exist.
+static char g_cfile[64]; static int g_cfile_ok;
+static int cf_contains(const uint8_t *h, size_t hn, const char *n) {
+    size_t nn = strlen(n); if (!nn || hn < nn) return 0;
+    for (size_t i = 0; i + nn <= hn; i++) if (h[i] == (uint8_t)n[0] && memcmp(h + i, n, nn) == 0) return 1;
+    return 0;
+}
+static void charfile_resolve(const char *wd) {
+    if (g_cfile_ok || !wd || !K.who[0]) return;
+    char p[1300]; DIR *dd; struct dirent *e;
+    snprintf(p, sizeof p, "%s/%s/%s.d2s", wd, K.who, K.who);
+    if (access(p, R_OK) == 0) { strlcpy(g_cfile, K.who, sizeof g_cfile); g_cfile_ok = 1; return; }
+    if ((dd = opendir(wd))) {
+        while ((e = readdir(dd))) {
+            if (e->d_name[0] == '.') continue;
+            snprintf(p, sizeof p, "%s/%s/%s.d2s", wd, e->d_name, e->d_name);
+            FILE *f = fopen(p, "rb"); if (!f) continue;
+            fseek(f, 0, SEEK_END); long L = ftell(f); fseek(f, 0, SEEK_SET);
+            int hit = 0;
+            if (L > 0 && L < (16 << 20)) { uint8_t *d = malloc((size_t)L); if (d && fread(d, 1, (size_t)L, f) == (size_t)L) hit = cf_contains(d, (size_t)L, K.who); free(d); }
+            fclose(f);
+            if (hit) { strlcpy(g_cfile, e->d_name, sizeof g_cfile); g_cfile_ok = 1; LOG("秘境：角色名 %s 与文件名不一致，按内容找到 %s/%s.d2s", K.who, e->d_name, e->d_name); break; }
+        }
+        closedir(dd);
+    }
+    if (!g_cfile_ok) strlcpy(g_cfile, K.who, sizeof g_cfile);   // 没找到：先按原名，下次再试 | not found: keep the name, retry later
+}
+static int rec_path(char *o, size_t n) { const char *w = dm_save_workdir(); if (!w || !K.who[0]) return 0; charfile_resolve(w); snprintf(o, n, "%s/%s/%s.sw_rift", w, g_cfile, g_cfile); return 1; }
 static void rec_load(void) {
     { int pend; pthread_mutex_lock(&RS.mu); pend = (RS.dirty || RS.wrote) && !strcmp(RS.who, K.who); if (pend) R = RS.snap; pthread_mutex_unlock(&RS.mu); if (pend) { LOG("秘境：进度还有一份待落盘的快照（同一进程里上一局留下的），用它，不读文件"); return; } }
     memset(&R, 0, sizeof R); R.tier = 1; R.unlock = RIFT_UNLOCK0; int saw_best = 0; char p[1200], ln[128]; if (!rec_path(p, sizeof p)) return; FILE *f = fopen(p, "r"); if (!f) return;
@@ -160,9 +192,10 @@ static void rec_pre_commit(const char *wd) {
     if (RS.wrote && dm_fs_commit_count() >= RS.wrote) RS.wrote = 0;   // 上次写进去的那次提交成了 | the commit it was last written into succeeded
     else if (RS.wrote) { RS.wrote = 0; RS.dirty = 1; }                 // 没成（被拒）：重新算待落盘 | did not succeed (refused): count it as pending write again
     if (RS.dirty && wd) { char d[1200], c[1200], p[1200], q[1220]; size_t L = strlen(wd); struct stat a, b;
-        snprintf(d, sizeof d, "%s/%s/%s.d2s", wd, RS.who, RS.who); snprintf(c, sizeof c, "%.*s/%s/%s.d2s", (int)(L > 5 && !strcmp(wd + L - 5, ".work") ? L - 5 : L), wd, RS.who, RS.who);
+        charfile_resolve(wd);
+        snprintf(d, sizeof d, "%s/%s/%s.d2s", wd, g_cfile, g_cfile); snprintf(c, sizeof c, "%.*s/%s/%s.d2s", (int)(L > 5 && !strcmp(wd + L - 5, ".work") ? L - 5 : L), wd, g_cfile, g_cfile);
         int fresh = !stat(d, &a) && (stat(c, &b) || a.st_mtimespec.tv_sec != b.st_mtimespec.tv_sec || a.st_mtimespec.tv_nsec != b.st_mtimespec.tv_nsec || a.st_size != b.st_size);   // 已提交目录里还没有这个角色 = 新建的，也算 | this character is not yet in the committed directory = newly created, which also counts
-        if (fresh) { snprintf(p, sizeof p, "%s/%s/%s.sw_rift", wd, RS.who, RS.who); snprintf(q, sizeof q, "%s.tmp", p); FILE *f = fopen(q, "w");
+        if (fresh) { snprintf(p, sizeof p, "%s/%s/%s.sw_rift", wd, g_cfile, g_cfile); snprintf(q, sizeof q, "%s.tmp", p); FILE *f = fopen(q, "w");
             if (!f) LOG("【红】秘境：侧文件写不进 %s", q);
             else { fprintf(f, "tier %d\nunlock %d\nbest %d\nclears %d\ndeaths %d\nms %x\nsunder %x\ngift %d\npts %d\n", RS.snap.tier, RS.snap.unlock, RS.snap.best, RS.snap.clears, RS.snap.deaths, RS.snap.ms, RS.snap.sunder, RS.snap.gift, RS.snap.pts);
                 for (int t = 1; t <= 100; t++) if (RS.snap.fast[t]) fprintf(f, "fast %d %d\n", t, RS.snap.fast[t]);
@@ -572,7 +605,7 @@ static int pet_cfg(int which) { static int v[2] = { -1, -1 }; static const char 
         v[which] = which == 0 ? (!e ? grow_cfg(0) : x >= 100 ? x : 0) : (e && x >= 1 && x <= 99 ? x : grow_cfg(2)); } return v[which]; }
 static struct { uint32_t cls; int base, boosted; uint64_t gone; } g_pf[16]; static int g_pfn; static char g_pf_who[sizeof K.who];   // gone ≠ 0：这只已设回基数，记录再留到其后第 2 次存档提交（见 pet_hp_pump 末尾） | gone ≠ 0: this one has been set back to base, and the record is kept until the 2nd save commit after that (see the end of pet_hp_pump)
 uint64_t dm_fs_commit_count(void);
-static int pet_path(char *o, size_t n) { const char *w = dm_save_workdir(); if (!w || !K.who[0]) return 0; snprintf(o, n, "%s/%s/%s.dm_pets", w, K.who, K.who); return 1; }
+static int pet_path(char *o, size_t n) { const char *w = dm_save_workdir(); if (!w || !K.who[0]) return 0; charfile_resolve(w); snprintf(o, n, "%s/%s/%s.dm_pets", w, g_cfile, g_cfile); return 1; }
 static void pet_file_load(void) { g_pfn = 0; strlcpy(g_pf_who, K.who, sizeof g_pf_who); char p[1200], ln[96]; if (!pet_path(p, sizeof p)) return; FILE *f = fopen(p, "r"); if (!f) return;
     while (g_pfn < 16 && fgets(ln, sizeof ln, f)) { unsigned c; int b_, x; if (sscanf(ln, "%u %d %d", &c, &b_, &x) == 3 && b_ > 0 && x > 0) { g_pf[g_pfn].cls = c; g_pf[g_pfn].base = b_; g_pf[g_pfn].boosted = x; g_pf[g_pfn].gone = 0; g_pfn++; } }
     fclose(f); if (g_pfn) LOG("秘境：随从基数侧文件读到 %d 条（%s）", g_pfn, p); }
@@ -1340,7 +1373,7 @@ void dm_rift_tick(uint64_t G, uint64_t player, uint8_t *main_base) {
     if (L.eligible < 0) { static int test = -1; if (test < 0) test = getenv("DM_RIFT_TEST") != NULL;
         uint8_t diff = *(uint8_t *)(uintptr_t)(G + 0x104); uint64_t q = rd(rd(rd(player + 0x10) + 0x40 + 8 * diff));
         L.eligible = test || (diff == 2 && q && (*(uint8_t *)(uintptr_t)(q + 0x50) & 1));
-        { const char *nm = (const char *)(uintptr_t)rd(player + 0x10); if (nm) strlcpy(K.who, nm, sizeof K.who); }
+        { const char *nm = (const char *)(uintptr_t)rd(player + 0x10); if (nm && strcmp(nm, K.who)) { strlcpy(K.who, nm, sizeof K.who); g_cfile_ok = 0; } }
         LOG("秘境：本局%s资格（难度 %u%s，角色「%s」）", L.eligible ? "有" : "没有", diff, test ? "，测试开关" : "", K.who);
         { const char *e = getenv("DM_RIFT_TEST_GIVE"); char b2[200]; if (e) { strlcpy(b2, e, sizeof b2); for (char *sv, *k = strtok_r(b2, ";", &sv); k; k = strtok_r(NULL, ";", &sv)) { int r, lv; char c[5] = "    "; if (sscanf(k, "%d:%3[a-z0-9]:%d", &r, c, &lv) == 3) { c[3] = ' '; give_item2(G, player, c, 7, lv, r, 0); } } } }   // 测试：进局按「行:底材:物品等级;…」生成指定暗金，看成不成 | Test: on entering a run, generate the specified uniques per "row:base:item level;..." to see whether it works
         rec_load();   /* 秘境记录任何局都读（不看这一局有没有秘境资格）：佣兵装备位按最高通关层解锁，解锁状态要跟角色走，普通 / 噩梦局里也认 | Rift records are read in every run (regardless of whether this run qualifies for rifts): mercenary equipment slots unlock by highest level cleared, and the unlock state must follow the character, so it counts in Normal / Nightmare runs too */
