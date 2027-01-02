@@ -15,6 +15,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 // 存档导出 / 导入（#140、#174、#193）：存档在 App 的内部目录 files/save，没 root 拿不出来，卸载就没了。不加菜单，按 #140 的提法用游戏文件夹
@@ -96,6 +97,7 @@ final class SaveTransfer {
         File in = new File(game, IMPORT_DIR);
         if (in.isDirectory()) {
             try {
+                arrangePcLayout(in);
                 File root = savesRoot(in);
                 if (root == null) {
                     File rejected = unused(new File(game, IMPORT_DIR + ".rejected-" + stamp));
@@ -152,14 +154,22 @@ final class SaveTransfer {
                         continue;
                     }
                     if (!c.isDirectory() || !(isCharacter(c) || isStash(c) || c.getName().equals("Settings"))) continue;
-                    File dst = new File(save, c.getName());
+                    // 角色文件夹按里面那份 .d2s 的名字（大小写照它）放进来。#281：玩家把 Zanna 的文件放在 zanna/ 下，Download 不分大小写，
+                    // 所以认得出来；拷进区分大小写的 files/save 后文件夹与文件名对不上，游戏读不进她。名字只差大小写的文件一并改成同一个写法。
+                    // A character folder is placed under the name of its .d2s file, with that file's capitalisation. #281: the player put Zanna's
+                    // files in zanna/; Download ignores case, so it was recognised, but in the case-sensitive files/save the folder and the file
+                    // names no longer matched and the game could not load her. Files whose names differ from it only in case are renamed to match.
+                    boolean character = isCharacter(c);
+                    String name = character ? characterName(c) : c.getName();
+                    File dst = new File(save, name);
                     if (dst.exists() && isStash(c)) { stashes.add(c); continue; }
-                    if (dst.exists()) { append(skipped, c.getName()); continue; }
-                    File tmp = new File(part, c.getName());
+                    if (dst.exists()) { append(skipped, name); continue; }
+                    File tmp = new File(part, name);
                     copyTree(c, tmp, buffer);
-                    if (!tmp.renameTo(dst)) throw new IOException("rename " + c.getName());
-                    placed.add(dst); append(added, c.getName());
-                    if (isCharacter(c)) characters.add(c.getName());
+                    if (character) matchCase(tmp, name);
+                    if (!tmp.renameTo(dst)) throw new IOException("rename " + name);
+                    placed.add(dst); append(added, name);
+                    if (character) characters.add(name);
                 }
             } finally { deleteTree(part); }
             elysium = elysium(root, save, characters);
@@ -311,7 +321,40 @@ final class SaveTransfer {
 
     private static void append(StringBuilder b, String name) { if (b.length() > 0) b.append(", "); b.append(name); }
 
-    private static boolean isCharacter(File dir) { return new File(dir, dir.getName() + ".d2s").isFile(); }
+    // 文件夹里名字是「<文件夹名>.d2s」的那份存档，不分大小写（Download 本来就不分，files/save 分）；没有就是 null
+    // The save in the folder named "<folder name>.d2s", ignoring case (Download ignores it anyway, files/save does not); null when there is none
+    private static File characterFile(File dir) {
+        File[] list = dir.listFiles();
+        if (list == null) return null;
+        String want = dir.getName() + ".d2s";
+        for (File f : list) if (f.isFile() && f.getName().equalsIgnoreCase(want)) return f;
+        return null;
+    }
+
+    private static boolean isCharacter(File dir) { return characterFile(dir) != null; }
+
+    // 角色名 = 那份 .d2s 的文件名去掉扩展名，大小写照它
+    // The character name = the .d2s file's name without the extension, with its capitalisation
+    private static String characterName(File dir) {
+        String n = characterFile(dir).getName();
+        return n.substring(0, n.length() - ".d2s".length());
+    }
+
+    // 名字只和角色名差大小写的文件（zanna.key 之类）改成角色名的写法；同名的正确写法已经有了就不动
+    // Files whose names differ from the character name only in case (zanna.key and so on) take the character name's spelling; left alone when
+    // a file with the right spelling is already there
+    private static void matchCase(File dir, String name) throws IOException {
+        File[] list = dir.listFiles();
+        if (list == null) return;
+        String prefix = name.toLowerCase(Locale.ROOT) + ".";
+        for (File f : list) {
+            String n = f.getName();
+            if (!n.toLowerCase(Locale.ROOT).startsWith(prefix) || n.startsWith(name + ".")) continue;
+            File to = new File(dir, name + n.substring(name.length()));
+            if (to.exists()) continue;
+            if (!f.renameTo(to)) throw new IOException("rename " + n);
+        }
+    }
 
     // 编年史仓库侧文件：<共享仓库名>.swvault，名字同 dm_vault.c vault_name（ModernSharedStash… / SharedStash…）
     // The Chronicle stash side file: <shared stash name>.swvault, named as in dm_vault.c vault_name (ModernSharedStash... / SharedStash...)
@@ -333,6 +376,64 @@ final class SaveTransfer {
     // The saves root: one folder per character (<name>/<name>.d2s), a shared stash folder (ModernSharedStash.../*.d2i), the game settings Settings/ or a
     // Chronicle stash side file (*.swvault), any one of them is enough; one level further down for the <date-time>/ level of an export. A folder with only Settings/ counts as saves too
     // (handled by "only imported while the phone has none"), not as unrecognised
+    // 电脑版的存档是平铺的（Zanna.d2s、Zanna.key…、ModernSharedStashSoftCoreV2.d2i、Settings.json、*.fltr 都在同一层），App 是一个角色一个文件夹。
+    // 导入前先把平铺的整理成 App 的样子（save-import 本层，或它唯一的子文件夹，比如整个拷进来的 Diablo II Resurrected/）：<名字>.d2s 与同名的其它文件
+    // 进 <名字>/；共享仓库的 .d2i 进同名文件夹；Settings.json、lootfilter.json、*.fltr 进 Settings/（已经有 Settings/ 就不动这几个）。不覆盖已有的文件。
+    // #281：玩家照电脑的样子放，共享仓库那份散着，导入不认，整个仓库没进来。
+    // PC saves are flat (Zanna.d2s, Zanna.key..., ModernSharedStashSoftCoreV2.d2i, Settings.json, *.fltr on one level); the App keeps one folder per
+    // character. Before importing, a flat layout is arranged the App's way (in save-import itself, or in its only subfolder, such as a copied
+    // Diablo II Resurrected/): <name>.d2s and the files of the same name go into <name>/; a shared stash .d2i into a folder of its own name;
+    // Settings.json, lootfilter.json and *.fltr into Settings/ (left where they are when Settings/ already exists). Existing files are never
+    // overwritten. #281: the player laid the files out as on the PC, the loose shared stash was not recognised, and none of it came in.
+    static void arrangePcLayout(File in) throws IOException {
+        arrangeFlat(in);
+        if (looksLikeSaves(in)) return;
+        File[] list = in.listFiles();
+        if (list == null) return;
+        File only = null; int dirs = 0;
+        for (File c : list) if (c.isDirectory()) { dirs++; only = c; }
+        if (dirs == 1) arrangeFlat(only);
+    }
+
+    private static void arrangeFlat(File dir) throws IOException {
+        File[] list = dir.listFiles();
+        if (list == null) return;
+        for (File f : list) {
+            String n = f.getName();
+            if (!f.isFile() || !n.toLowerCase(Locale.ROOT).endsWith(".d2s")) continue;
+            String base = n.substring(0, n.length() - ".d2s".length());
+            File to = new File(dir, base);
+            if (to.exists() && !to.isDirectory()) continue;
+            if (!to.isDirectory() && !to.mkdirs()) throw new IOException("mkdir " + base);
+            for (File g : list) if (g.isFile() && g.getName().regionMatches(true, 0, base + ".", 0, base.length() + 1)) moveFile(g, new File(to, g.getName()));
+        }
+        for (File f : list) {
+            String n = f.getName();
+            if (!f.isFile() || !n.endsWith(".d2i") || !(n.startsWith("ModernSharedStash") || n.startsWith("SharedStash"))) continue;
+            File to = new File(dir, n.substring(0, n.length() - ".d2i".length()));
+            if (to.exists() && !to.isDirectory()) continue;
+            if (!to.isDirectory() && !to.mkdirs()) throw new IOException("mkdir " + to.getName());
+            moveFile(f, new File(to, n));
+        }
+        File settings = new File(dir, "Settings");
+        if (!settings.exists() && new File(dir, "Settings.json").isFile()) {
+            if (!settings.mkdirs()) throw new IOException("mkdir Settings");
+            for (File f : list) {
+                String n = f.getName();
+                if (f.isFile() && (n.equals("Settings.json") || n.equals("lootfilter.json") || n.endsWith(".fltr"))) moveFile(f, new File(settings, n));
+            }
+        }
+    }
+
+    // 挪一个文件：先改名，改不了就拷过去再删原处；目标已在就不动
+    // Move one file: rename first, and when that is refused copy it over and delete the original; left alone when the target exists
+    private static void moveFile(File from, File to) throws IOException {
+        if (!from.isFile() || to.exists()) return;
+        if (from.renameTo(to)) return;
+        Files.copy(from.toPath(), to.toPath());
+        if (!from.delete()) throw new IOException("delete " + from.getName());
+    }
+
     static File savesRoot(File dir) {
         if (looksLikeSaves(dir)) return dir;
         File[] list = dir.listFiles();
