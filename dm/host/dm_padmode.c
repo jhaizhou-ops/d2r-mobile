@@ -560,6 +560,20 @@ void dm_padmode_step(uint8_t *b, uint64_t frame) {   // 游戏主线程每帧（
     int w = atomic_load(&g_want), wx, cx;
     { int tp = w >= 0 ? w : g_cur, tk = tp ? atomic_load(&g_glyph_want) : 0; if (tk != g_glyph && tp == g_cur && !glyph_swap_ok(b)) tk = g_glyph;
       wx = tp | tk << 1; cx = g_cur | g_glyph << 1; if (wx == cx && w < 0) wx = -1; }   // 键帽样式并进事务的「模式」里（触屏版不看键帽，记 0） | The glyph style goes into the transaction's "mode" (the touch layout ignores glyphs and records 0)
+    // 面板开着先不切：一次切换要拆掉并重建整套界面，游戏会把正开着的背包/仓库/魔盒一起关掉；
+    // 请求留着不丢，面板一关下一帧就切；等待期间不冻结输入（面板里还要用触屏/手柄）。
+    // Do not switch while an in-run panel is open: a switch tears down and rebuilds the whole UI, and the game closes the open
+    // inventory / stash / cube as part of it. The request is kept and runs on a later frame once the panel is closed;
+    // input is not frozen meanwhile (the panel still needs touch / controller input).
+    if (g_tx.st == DM_TX_IDLE && w >= 0 && w != g_cur) {
+        int dm_hud_stack_depth(void);
+        static int logged_wait;
+        if (dm_hud_stack_depth() > 0) {
+            if (!logged_wait) { logged_wait = 1; LOG("手柄 / 触屏布局：面板开着，先不切（等面板关了再切，避免把背包/仓库拆掉）"); }
+            atomic_store(&g_freeze, 0); return;
+        }
+        logged_wait = 0;
+    }
     int act = dm_modetx_step(&g_tx, frame, wx, cx, g_sig);
     if (act == DM_TXA_BEGIN) { g_glyph_next = wx >> 1; w = wx & 1; }
     if (act == DM_TXA_NONE) { if (g_tx.st == DM_TX_IDLE && atomic_load(&g_freeze)) { atomic_store(&g_freeze, 0); if (atomic_load(&g_want) != w) atomic_store(&g_freeze, 1); } return; }   // 没在切：请求时立的冻结（想要的就是当前模式 / 又改回来了）撤掉；撤的同时又来了新请求的重新立上 | Not switching: the freeze set at request time (the wanted mode is the current one / it was changed back) is lifted; if a new request arrives at the same time as the lift, it is set again

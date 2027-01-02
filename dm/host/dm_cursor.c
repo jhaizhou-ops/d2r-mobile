@@ -2689,6 +2689,21 @@ int dm_hud_stack_msg(const char *act, const char *arg) {
     return n;
 }
 void dm_hud_stack_dump(void) { for (int i = 0; i < HUD_STACK_MAX; i++) if (g_hud_stack[i].open) fprintf(stderr, "%s×%d ", g_hud_stack[i].name, g_hud_stack[i].open); }   // 开着的记录（巡检日志用） | Records currently open (for the patrol log)
+// 局内开着几个面板（给手柄/触屏布局切换用）：主菜单 / 选角 / 读取画面 / NPC 对白不算——这些地方切布局安全也常见；
+// 要避免的是背包 / 仓库 / 魔盒等面板开着时被界面重建一起关掉。
+// How many in-run panels are open (for the controller/touch layout switch): the main menu / character select / loading screen /
+// NPC dialog do not count -- switching there is safe and common; an open inventory / stash / cube must not be torn down by the rebuild.
+int dm_hud_stack_depth(void) {
+    int n = 0;
+    for (int i = 0; i < HUD_STACK_MAX; i++) {
+        const char *nm = g_hud_stack[i].name;
+        if (!g_hud_stack[i].open || !nm[0]) continue;
+        if (!strncmp(nm, "MainMenu", 8) || !strncmp(nm, "CharacterSelect", 15) || !strcmp(nm, "LoadScreenPanel")) continue;
+        if (!strcmp(nm, "NpcDialogPanel") || !strcmp(nm, "ScrollSpeechPanel")) continue;
+        n++;
+    }
+    return n;
+}
 static struct { char name[48]; int open; } g_pm[48];   // 界面消息上开着的非常驻面板 | Non-persistent panels that are open per the UI messages
 static void ui_panel_note(const char *act, const char *arg) {   // 界面消息回调里调（游戏主线程） | Called from the UI message callback (game main thread)
     if (!strcmp(act, "UnloadAll")) { memset(g_pm, 0, sizeof g_pm); return; }
