@@ -17,7 +17,7 @@
 #       dmsh_chain.py --check-tools   verify that the actual tools match the lock file; on mismatch report a failure and exit 1
 #       dmsh_chain.py --update-lock   rewrite the lock file from the actual tools (run after changing Ryujinx / spirv-cross / Xcode; committed to the repo)
 # Environment: XLATE_DEBUG / XLATE_REDUCED (same meaning as in dmsh_build.py, default 1 / 1; non-default options yield a different V, which the host will not load)
-import os, sys, hashlib, subprocess
+import os, sys, hashlib, shutil, subprocess
 DM_ROOT = os.environ.get('DM_ROOT') or os.path.expanduser('~/dm-work')   # 工作区根目录（游戏文件、产物、运行现场都在它下面） | Workspace root (game files, build outputs and run artifacts are all under it)
 HERE = os.path.dirname(os.path.abspath(__file__)); GFX = os.path.dirname(HERE); HOME = os.path.expanduser('~')
 FILES = ['tools/dmsh_chain.py', 'tools/dmsh_build.py', 'tools/dmsh_fetch.py', 'tools/dmsh_facts.py', 'nvn/shader_facts.tsv', 'tools/dmsh_xlate/Program.cs', 'tools/dmsh_xlate/dmsh_xlate.csproj',
@@ -44,16 +44,24 @@ def tools_now():
     # 翻译器跑不起来（例如旧的框架依赖版找不到 .NET，#299）时记成以 ? 开头的原因，报错里与「不是用仓内源编的」分开
     # When the translator does not run (for example an old framework-dependent build that cannot find .NET, #299), record a reason
     # starting with ?, so the report keeps it apart from "not built from the repository's source"
+    # Windows 上可执行文件带 .exe；没有 which / xcrun，非 macOS 的 metal 记为 missing。
+    # On Windows executables carry .exe; there is no which / xcrun, and metal is "missing" off macOS.
+    exe = os.path.join(XLATE_DIR, 'dmsh_xlate')
+    if os.name == 'nt' and not os.path.exists(exe) and os.path.exists(exe + '.exe'):
+        exe += '.exe'
     try:
-        r = subprocess.run([os.path.join(XLATE_DIR, 'dmsh_xlate'), '--source-sha'], capture_output=True, text=True)
+        r = subprocess.run([exe, '--source-sha'], capture_output=True, text=True, errors='replace')
         t['xlate_source'] = r.stdout.strip() or '?退出码 %d：%s' % (r.returncode, (r.stderr.strip().splitlines() or ['没有输出'])[0][:160])
     except OSError as e:
         t['xlate_source'] = '?起不来：%s' % e
-    sc = subprocess.run(['which', 'spirv-cross'], capture_output=True, text=True).stdout.strip()
+    sc = shutil.which('spirv-cross') or ''
     t['spirv-cross'] = sha16(sc) if sc else 'missing'
-    for sdk in ('macosx', 'iphoneos'):
-        t['metal_' + sdk] = subprocess.run(['xcrun', '-sdk', sdk, 'metal', '--version'], capture_output=True, text=True).stdout.splitlines()[0:1] or ['missing']
-        t['metal_' + sdk] = t['metal_' + sdk][0]
+    if sys.platform == 'darwin':
+        for sdk in ('macosx', 'iphoneos'):
+            t['metal_' + sdk] = subprocess.run(['xcrun', '-sdk', sdk, 'metal', '--version'], capture_output=True, text=True, errors='replace').stdout.splitlines()[0:1] or ['missing']
+            t['metal_' + sdk] = t['metal_' + sdk][0]
+    else:
+        t['metal_macosx'] = t['metal_iphoneos'] = 'missing'
     return t
 
 def xlate_source_sha():   # 与 dmsh_xlate --source-sha 同口径：嵌入的 Program.cs 与 csproj 依次拼接 | same convention as dmsh_xlate --source-sha: the embedded Program.cs and csproj concatenated in that order
