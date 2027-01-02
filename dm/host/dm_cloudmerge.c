@@ -329,7 +329,13 @@ void dm_cloudmerge_srv_tick(uint8_t *b, uint64_t G, uint64_t player) {
     pthread_mutex_lock(&g_mu); int saved = 0, full = 0;
     if (!g_have) plan_compute(G, player, wd), saved = 1;
     if (g_gold > 0 && !g_gold_sent) { add_gold(G, player); saved |= g_gold_sent != 0; }
-    for (int i = 0, miss = 0; i < g_plan.n && g_npend < 32 && miss < 8; i++) { if (pend_has(i)) continue; int r = take_one(G, player, i); if (r > 0) saved = 1; else if (r == 0) { full = 1; miss++; } }   // 大件放不下时接着试小件，一拍最多试 8 件放不下的 | When a large item does not fit, keep trying smaller ones; at most 8 non-fitting items are tried per tick
+    // 手上拿着东西 / 手指按着屏幕时不往背包塞：会打断客户端的拖拽状态。
+    // Do not put items into the inventory while an item is in hand or a finger is down: that breaks the client's drag state.
+    { uint64_t iv0 = *(uint64_t *)(player + 0x90);
+      uint64_t hand0 = iv0 && *(uint32_t *)iv0 == 0x01020304 ? *(uint64_t *)(iv0 + 0x40) : 0;
+      int dm_ui_touch_active(void); int dm_cursor_pending(void);
+      if (!hand0 && !dm_ui_touch_active() && !dm_cursor_pending())
+      for (int i = 0, miss = 0; i < g_plan.n && g_npend < 32 && miss < 8; i++) { if (pend_has(i)) continue; int r = take_one(G, player, i); if (r > 0) saved = 1; else if (r == 0) { full = 1; miss++; } } }   // 大件放不下时接着试小件，一拍最多试 8 件放不下的 | When a large item does not fit, keep trying smaller ones; at most 8 non-fitting items are tried per tick
     int left = g_plan.n - g_npend, done = !g_plan.n && g_gold <= 0 && !g_npend && !g_dirty, pend = g_npend || g_gold_sent || g_dirty;
     // 安卓「导入存档」放进来的条目（目录名以 -import 结尾，SaveTransfer.java）：提示说「导入的共享仓库」，不说 iCloud
     // Entries put in by Android's save import (directory name ending in -import, SaveTransfer.java): the notices say "imported shared stash", not iCloud
