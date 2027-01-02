@@ -780,7 +780,7 @@ static void w_chest_step(void) {   // 游戏线程：扫单位表 → 发布相�
             if (w_unit_xy(pl, &px, &py)) {
                 int nodes = 0;
                 for (int k = 0; k < 128 && v.n < DM_CHEST_MAX && nodes < 1024; k++)
-                    for (uint64_t u = *(uint64_t *)(b + 0x2d603a0 + 2 * 0x400 + k * 8); u && v.n < DM_CHEST_MAX && nodes < 1024; u = *(uint64_t *)(u + 0x158)) {
+                    for (uint64_t u = *(uint64_t *)(b + DA(0x2d603a0) + 2 * 0x400 + k * 8); u && v.n < DM_CHEST_MAX && nodes < 1024; u = *(uint64_t *)(u + 0x158)) {
                         nodes++;
                         if (u < 0x10000 || (u & 7)) break;
                         if (*(uint32_t *)u != 2 || *(uint32_t *)(u + 0xc) != 0) continue;
