@@ -146,8 +146,38 @@ int64_t dm_user_clock(void); int dm_user_clock_fixed(void); uint64_t dm_seq_next
 int dm_ser_state(void) { return !g_ser_infl ? 0 : g_tq_now - g_ser_tq < 50 ? 1 : 2; }
 uint64_t dm_fnv64(const uint8_t *d, size_t n);
 uint64_t dm_fnv64(const uint8_t *d, size_t n) { uint64_t h = 1469598103934665603ull; for (size_t i = 0; i < n; i++) { h ^= d[i]; h *= 1099511628211ull; } return h ? h : 1; }
+// 磁盘上的角色文件基名：改过文件名的存档与内部名不同（如 AABBCC/AABBCC.d2s 的内部名仍是原名），
+// 侧文件路径要按磁盘上的目录名拼；只看内部名会拼出不存在的目录。
+// On-disk character base name: a renamed save differs from the internal name (e.g. AABBCC/AABBCC.d2s still holds the original
+// name inside). The sidecar path has to use the directory name on disk; the internal name alone points at a directory that does not exist.
+static char g_pfile[64]; static int g_pfile_ok;
+static void charfile_resolve(const char *wd) {
+    if (g_pfile_ok || !wd || !g_pchar[0]) return;
+    char p[1400]; DIR *dd; struct dirent *e;
+    snprintf(p, sizeof p, "%s/%s/%s.d2s", wd, g_pchar, g_pchar);
+    if (access(p, R_OK) == 0) { strlcpy(g_pfile, g_pchar, sizeof g_pfile); g_pfile_ok = 1; return; }
+    if ((dd = opendir(wd))) {
+        while ((e = readdir(dd))) {
+            if (e->d_name[0] == '.') continue;
+            snprintf(p, sizeof p, "%s/%s/%s.d2s", wd, e->d_name, e->d_name);
+            FILE *f = fopen(p, "rb"); if (!f) continue;
+            fseek(f, 0, SEEK_END); long L = ftell(f); fseek(f, 0, SEEK_SET);
+            int hit = 0;
+            if (L > 0 && L < (16 << 20)) {
+                uint8_t *d = malloc((size_t)L);
+                if (d && fread(d, 1, (size_t)L, f) == (size_t)L) hit = dm_memfind(d, (size_t)L, (const uint8_t *)g_pchar, strlen(g_pchar)) != NULL;
+                free(d);
+            }
+            fclose(f);
+            if (hit) { strlcpy(g_pfile, e->d_name, sizeof g_pfile); g_pfile_ok = 1; LOG("个人仓库：角色名 %s 与文件名不一致，按内容找到 %s/%s.d2s", g_pchar, e->d_name, e->d_name); break; }
+        }
+        closedir(dd);
+    }
+    if (!g_pfile_ok) strlcpy(g_pfile, g_pchar, sizeof g_pfile);   // 没找到：先按原名，下次再试 | not found: keep the name, retry later
+}
 static uint8_t *d2s_read(const char *wd, size_t *n) {   // 工作目录里本角色档整份；读不到返回 NULL | This character's whole file in the working directory; NULL if it cannot be read
-    char cp[1400]; snprintf(cp, sizeof cp, "%s/%s/%s.d2s", wd, g_pchar, g_pchar); FILE *f = fopen(cp, "rb"); uint8_t *d = NULL; *n = 0; if (!f) return NULL;
+    charfile_resolve(wd);
+    char cp[1400]; snprintf(cp, sizeof cp, "%s/%s/%s.d2s", wd, g_pfile, g_pfile); FILE *f = fopen(cp, "rb"); uint8_t *d = NULL; *n = 0; if (!f) return NULL;
     fseek(f, 0, SEEK_END); long L = ftell(f); fseek(f, 0, SEEK_SET); d = L > 0 && L < (16 << 20) ? malloc((size_t)L) : NULL; *n = d ? fread(d, 1, (size_t)L, f) : 0; fclose(f);
     if (!*n) { free(d); d = NULL; } return d; }
 int dm_pages_cur(void) { return atomic_load(&g_pcur_pub); }   // 界面读：当前第几页（0 起） | UI read: the current page number (0-based)
@@ -157,7 +187,7 @@ static void ppage_free(ppage *p) { for (int i = 0; i < p->n; i++) free(p->it[i].
 static void pitem_dup(ppage *p, const pitem *it) { uint8_t *c = malloc(it->len); pitem *m = realloc(p->it, sizeof(pitem) * (size_t)(p->n + 1)); if (m) p->it = m; if (!c || !m) { free(c); return; } memcpy(c, it->bits, it->len); p->it[p->n] = *it; p->it[p->n++].bits = c; }
 static void pend_clear(void) { ppage_free(&g_pA); ppage_free(&g_pB); ppage_free(&g_pS0); }
 static void pages_clear(void) { pend_clear(); for (int i = 0; i < PGN; i++) ppage_free(&g_pp[i]); g_pcur = 0; g_ppend = 0; g_pdirty = 0; atomic_store(&g_pcur_pub, 0); }
-static void pages_path(char *p, size_t n, const char *wd) { snprintf(p, n, "%s/%s/%s.swpage", wd, g_pchar, g_pchar); }
+static void pages_path(char *p, size_t n, const char *wd) { charfile_resolve(wd); snprintf(p, n, "%s/%s/%s.swpage", wd, g_pfile, g_pfile); }
 static int ppage_read(FILE *f, ppage *p) {   // 一页：件数 u16，每件 x、y、长度 u16、位流；读坏返回 −1（读好的件留着） | One page: item count u16, then per item x, y, length u16, bit stream; returns -1 on a bad read (items read so far are kept)
     uint8_t c[2]; if (fread(c, 1, 2, f) != 2) return -1; int n = *(uint16_t *)c; if (!n) return 0;
     if (!(p->it = calloc((size_t)n, sizeof(pitem)))) return -1;
@@ -273,7 +303,7 @@ static void pages_pre_commit(const char *wd) {   // 提交前钩子（持 g_pmu 
     // The position is in the bit stream and a grid cell holds only one item, so same-byte copies elsewhere (shared stash / other characters / inventory) do not affect the result.
     // Grid = B -> after the turn; grid = A -> before the turn; both equal (same content) is correct either way, take after; neither = the player changed the grid after the turn -> after.
     // (The old rule searched all saves for the first 48 bytes of the moved-out items; copies made by the iCloud merge made '3 moved-out items still present', the turn could never be proven, and after Save and Exit a whole page of 12 items was lost)
-    uint64_t cno = dm_fs_commit_count() + 1; const char *why = NULL; char cp[1400]; snprintf(cp, sizeof cp, "%s/%s/%s.d2s", wd, g_pchar, g_pchar);
+    uint64_t cno = dm_fs_commit_count() + 1; const char *why = NULL; charfile_resolve(wd); char cp[1400]; snprintf(cp, sizeof cp, "%s/%s/%s.d2s", wd, g_pfile, g_pfile);
     uint8_t *d = NULL; size_t dn = 0; FILE *f = fopen(cp, "rb");
     if (f) { fseek(f, 0, SEEK_END); long L = ftell(f); fseek(f, 0, SEEK_SET); d = L > 0 && L < (16 << 20) ? malloc((size_t)L) : NULL; dn = d ? fread(d, 1, (size_t)L, f) : 0; fclose(f); }
     int na = 0, nb = 0;
@@ -319,7 +349,7 @@ static void pg_sock_test(uint64_t G, uint64_t player, uint8_t *b, uint32_t tq) {
 void dm_pages_tick(uint64_t G, uint64_t player, uint8_t *b) {   // 服务端拍（diag.c hud_tick）；不在局内 player 为 0 | Server tick (hud_tick in diag.c); player is 0 when not in a run
     static uint64_t lp; if (!player) { lp = 0; g_pload = 0; return; }
     uint32_t tq = *(uint32_t *)(G + 0x170);
-    if (player != lp) { lp = player; uint64_t pd = *(uint64_t *)(player + 0x10); pthread_mutex_lock(&g_pmu); strlcpy(g_pchar, pd ? (const char *)pd : "", sizeof g_pchar);
+    if (player != lp) { lp = player; uint64_t pd = *(uint64_t *)(player + 0x10); pthread_mutex_lock(&g_pmu); strlcpy(g_pchar, pd ? (const char *)pd : "", sizeof g_pchar); g_pfile_ok = 0; g_pfile[0] = 0;
         { const char *sn = dm_stash_name(b); strlcpy(g_pstash, sn ? sn : "", sizeof g_pstash); } pages_load(b, player); g_pload = 1; pthread_mutex_unlock(&g_pmu); }
     { pthread_mutex_lock(&g_pmu);
       { static uint64_t pv, tick_seq; uint64_t v = *(uint64_t *)(G + 0x5800), w = dm_fs_d2s_wseq();   // [G+0x5800] 变成真时刻 = 游戏序列化了（请存盘时我们拨成 1） | [G+0x5800] became a real time = the game serialized (we set it to 1 when requesting a save)

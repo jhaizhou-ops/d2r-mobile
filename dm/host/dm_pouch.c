@@ -51,6 +51,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
+#include <dirent.h>
+#include <unistd.h>
 
 int dm_custom_get(const char *key);
 uint64_t dm_guest_frame(void);
@@ -100,7 +102,36 @@ static upend g_up[256]; static int g_nup, g_udirty;   // g_udirty：盘上状态
 static uint32_t g_ready[64]; static int g_nready;   // 已证明放进背包、等发 0x63 的新物品 id（钩子写、服务端拍取） | New item ids proven to be in the inventory and waiting for 0x63 to be sent (written by the hook, taken by the server tick)
 static pthread_mutex_t g_umu = PTHREAD_MUTEX_INITIALIZER;   // 服务端拍与写盘线程（提交前钩子）都碰；界面读清单也拿它 | Touched by both the server tick and the disk-write thread (pre-commit hook); the UI also takes it when reading the list
 static _Atomic int g_ucount, g_ugen;   // 囊里件数 / 内容一变就加一（界面读） | Item count in the pouch / incremented by one whenever the contents change (read by the UI)
-static void pouch_path(char *p, size_t n, const char *wd) { snprintf(p, n, "%s/%s/%s.swpouch", wd, g_uchar, g_uchar); }
+// 磁盘上的角色文件基名：改过文件名的存档与内部名不同（如 AABBCC/AABBCC.d2s 的内部名仍是原名），
+// 侧文件路径要按磁盘上的目录名拼；只看内部名会拼出不存在的目录。
+// On-disk character base name: a renamed save differs from the internal name (e.g. AABBCC/AABBCC.d2s still holds the original
+// name inside). The sidecar path has to use the directory name on disk; the internal name alone points at a directory that does not exist.
+static char g_cfile[64]; static int g_cfile_ok;
+static void charfile_resolve(const char *wd) {
+    if (g_cfile_ok || !wd || !g_uchar[0]) return;
+    char p[1300]; DIR *dd; struct dirent *e;
+    snprintf(p, sizeof p, "%s/%s/%s.d2s", wd, g_uchar, g_uchar);
+    if (access(p, R_OK) == 0) { strlcpy(g_cfile, g_uchar, sizeof g_cfile); g_cfile_ok = 1; return; }
+    if ((dd = opendir(wd))) {
+        while ((e = readdir(dd))) {
+            if (e->d_name[0] == '.') continue;
+            snprintf(p, sizeof p, "%s/%s/%s.d2s", wd, e->d_name, e->d_name);
+            FILE *f = fopen(p, "rb"); if (!f) continue;
+            fseek(f, 0, SEEK_END); long L = ftell(f); fseek(f, 0, SEEK_SET);
+            int hit = 0;
+            if (L > 0 && L < (16 << 20)) {
+                uint8_t *d = malloc((size_t)L);
+                if (d && fread(d, 1, (size_t)L, f) == (size_t)L) hit = dm_memfind(d, (size_t)L, (const uint8_t *)g_uchar, strlen(g_uchar)) != NULL;
+                free(d);
+            }
+            fclose(f);
+            if (hit) { strlcpy(g_cfile, e->d_name, sizeof g_cfile); g_cfile_ok = 1; LOG("百宝囊：角色名 %s 与文件名不一致，按内容找到 %s/%s.d2s", g_uchar, e->d_name, e->d_name); break; }
+        }
+        closedir(dd);
+    }
+    if (!g_cfile_ok) strlcpy(g_cfile, g_uchar, sizeof g_cfile);   // 没找到：先按原名，下次再试 | not found: keep the name, retry later
+}
+static void pouch_path(char *p, size_t n, const char *wd) { charfile_resolve(wd); snprintf(p, n, "%s/%s/%s.swpouch", wd, g_cfile, g_cfile); }
 static void pouch_pub(void) { atomic_store(&g_ucount, g_nu); atomic_fetch_add(&g_ugen, 1); }
 static void pouch_load(void) {   // 进局读一次（工作目录里的那份 = 上次提交的）。格式（小端）：'SWPU' u8 版本 1 u8 0 u16 条数；每条 u32 物品码 u16 位流长 + 位流 | Read once on entering a run (the copy in the working directory = the last committed one). Format (little-endian): 'SWPU' u8 version 1 u8 0 u16 entry count; each entry u32 item code u16 bitstream length + bitstream
     g_nu = g_nud = g_nup = g_nready = 0; const char *wd = dm_save_workdir(); if (!wd || !g_uchar[0]) { pouch_pub(); return; }
@@ -122,7 +153,9 @@ static int pouch_save(const char *wd) {   // 写盘上状态 g_ud（临时文件
     return 0;
 }
 static int char_blob(const char *wd, dm_blob *o) {   // 本角色档 <角色>/<角色>.d2s 整份读进内存（只比本角色：别的角色同一格放着同种符文，字节会一样） | Read this character's save <character>/<character>.d2s whole into memory (compare against this character only: another character with the same kind of rune in the same cell would have identical bytes)
-    char p[1200]; snprintf(p, sizeof p, "%s/%s/%s.d2s", wd, g_uchar, g_uchar); FILE *f = fopen(p, "rb"); o->d = NULL; o->n = 0; if (!f) return 0;
+    o->d = NULL; o->n = 0; if (!wd || !g_uchar[0]) return 0;
+    charfile_resolve(wd);
+    char p[1300]; snprintf(p, sizeof p, "%s/%s/%s.d2s", wd, g_cfile, g_cfile); FILE *f = fopen(p, "rb"); if (!f) return 0;
     fseek(f, 0, SEEK_END); long L = ftell(f); fseek(f, 0, SEEK_SET); o->d = L > 0 && L < (16 << 20) ? malloc((size_t)L) : NULL; o->n = o->d ? fread(o->d, 1, (size_t)L, f) : 0; fclose(f);
     if (!o->n) { free(o->d); o->d = NULL; } return o->n > 0;
 }
@@ -481,7 +514,7 @@ void dm_pouch_step(uint8_t *b) {   // 游戏主线程每帧（dm_world.c） | ev
 void dm_pouch_srv_tick(uint8_t *b, uint64_t G, uint64_t player) {   // 服务端拍（diag.c hud_tick；不在局内 player 为 0）：收 / 放 / 系统提示（系统提示只许服务端线程发） | Server tick (hud_tick in diag.c; player is 0 when not in a run): stow / release / system notices (system notices may only be sent from the server thread)
     static uint64_t lp; if (!player) { lp = 0; pthread_mutex_lock(&g_umu); g_uload = 0; pthread_mutex_unlock(&g_umu); return; }
     B = b; uint32_t tq = *(uint32_t *)(G + 0x170);
-    if (player != lp) { lp = player; uint64_t pd = *(uint64_t *)(player + 0x10); pthread_mutex_lock(&g_umu); strlcpy(g_uchar, pd ? (const char *)pd : "", sizeof g_uchar); pouch_load(); g_uload = 1; pthread_mutex_unlock(&g_umu); }   // 进局（换了玩家单位）读一次 | Read once on entering a run (the player unit changed)
+    if (player != lp) { lp = player; uint64_t pd = *(uint64_t *)(player + 0x10); pthread_mutex_lock(&g_umu); strlcpy(g_uchar, pd ? (const char *)pd : "", sizeof g_uchar); g_cfile_ok = 0; pouch_load(); g_uload = 1; pthread_mutex_unlock(&g_umu); }   // 进局（换了玩家单位）读一次 | Read once on entering a run (the player unit changed)
     int near = ((int (*)(uint64_t, uint64_t, int, int))(b + DA(0x650d10)))(G, player, 0x10b, 0x32) & 1; atomic_store(&g_near_pub, near);   // 原版「移到仓库」用的同一个判断：50 以内有储藏箱物件 267 | The same check the original game's "move to stash" uses: a stash object 267 within 50
     uint32_t unit = adv_stash_unit(player); int go63 = near && unit;
     typedef struct { uint32_t id, t; } watch; static watch wl[64]; static int nw;   // 发了 0x63、等它离开背包的 | Items for which 0x63 was sent, waiting for them to leave the inventory
