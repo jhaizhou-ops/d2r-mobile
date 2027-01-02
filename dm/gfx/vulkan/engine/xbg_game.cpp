@@ -786,6 +786,9 @@ struct EngineRead{uintptr_t pages[8];int n=0;
 };
 void unguard(uint64_t addr){if(!enabled)return;uintptr_t p=pg(uintptr_t(addr));for(int i=0;i<slots_n;i++)if(page[i].load()==p){open(p);return;}}
 int fault(void *a,int w,void *uc){uintptr_t x=uintptr_t(a),p=pg(x);bool mine=false,hit=false;
+    // 地址 0 不是被守的页：空槽位 page[i] 也是 0，否则真正的空指针解引用会被当成 evguard 缺页吞掉。
+    // Address 0 is never a guarded page: an empty slot also holds page[i] == 0, so a real NULL dereference would otherwise be swallowed as an evguard fault.
+    if(!x)return 0;
     uintptr_t near=0;
     for(int i=0;i<slots_n;i++)if(page[i].load()==p){mine=true;uintptr_t e=word[i].load();near=e;if(x>=e && x<e+4)hit=true;}
     if(!mine)return 0;
