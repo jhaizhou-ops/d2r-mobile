@@ -3043,6 +3043,29 @@ void dm_ui_mouse_pump(void) {   // 游戏取手柄处调（hle_hid fill，主线
         else if (st0) LOG("合成钮：手上已空，按下");
         else if (!(hh.valid && hh.holding) && ui_snap(m, root, &px, &py) && !strcmp(g_click_name, "convert")) LOG("合成钮：按下（HUD 读数 %s，手上 %d）——之后应有一行「合成读数：服务端收到合成请求」，没有就是请求没进游戏服务端", hh.valid ? "有效" : "无效", hh.holding);   // #22：空手这条路原来不记 | #22: the empty-hand path was not logged before
         st0 = 0; }
+    // 触屏前端「选择电影动画」(CinematicsModal) 不是根级直接子面板，ui_classify 不在这条鼠标泵路径上。
+    // 菜单列表打开时，点在它可见面板之外（左右空白都会落到这里）按返回关闭并吃掉，不让点击穿到底下的角色列表 / 左侧栏。
+    // 影片正在播放时（MoviePlayerPanel / InGameMoviePlayerPanel 可见）不处理，交给播放路径。
+    // The touch front end's CinematicsModal (the movie list) is not a direct child of the root panel, so ui_classify is not on this mouse-pump path.
+    // While the list is open, a tap outside its visible panel (the blank margins on both sides land here) is turned into Back and consumed,
+    // so it cannot fall through to the character list / left column underneath.
+    // While a movie is playing (MoviePlayerPanel / InGameMoviePlayerPanel visible), leave the tap to the playback path.
+    if (ph == 2) {
+        int movie_playing = 0;
+        static const char *const movie_panels[] = { "MoviePlayerPanel", "InGameMoviePlayerPanel" };
+        for (int i = 0; i < (int)(sizeof movie_panels / sizeof *movie_panels); i++) {
+            uint64_t mp = ui_find(root, movie_panels[i], 0);
+            if (mp && *(uint8_t *)(mp + 0x50)) movie_playing = 1;
+        }
+        if (!movie_playing) {
+            uint64_t cm = ui_find(root, "CinematicsModal", 0);
+            if (cm && *(uint8_t *)(cm + 0x50) && has_visible_leaf(cm, 1)) {
+                uint64_t xy = (uint64_t)(uint32_t)x | ((uint64_t)(uint32_t)y << 32);
+                int in = inside_walk(cm, xy, 1, (uint64_t)m->base + DA(0x20c1328)) || click_walk(cm, xy, 1, (uint64_t)m->base);
+                if (!in) { atomic_store(&g_set_back_at, dm_guest_frame() + 2); LOG("前端路径：点电影动画面板外 (%d,%d) → 按返回关闭", x, y); int e = 2; atomic_compare_exchange_strong(&g_ut_phase, &e, 0); return; }
+            }
+        }
+    }
     if (ph == 2) { ui_send_mouse(m, root, h_dn, x, y); int e = 2; atomic_compare_exchange_strong(&g_ut_phase, &e, 3); }
     else if (ph == 3) { ui_send_mouse(m, root, h_up, x, y); int e = 3; atomic_compare_exchange_strong(&g_ut_phase, &e, 0);
         DM_LAT("click %d,%d", x, y);
